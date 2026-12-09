@@ -254,7 +254,21 @@ def execute(research_id: str, agent_code: str, task_class: str, payload: dict, *
         errors = safety.validate_schema(structured, schema) if structured is not None else ["ответ не содержит JSON"]
         if errors and structured is not None:
             # единственная попытка исправления: отбрасываем лишние поля, приводим типы
-            structured = _repair(structured, schema)
+            dropped: list[dict] = []
+            structured = _repair(structured, schema, dropped)
+            if dropped:
+                try:
+                    from .. import journal
+                    journal.record("warn", "ai", "ai.repair_dropped",
+                                   message=f"При починке ответа ИИ отброшены поля: "
+                                           f"{', '.join(d['field'] for d in dropped[:6])}",
+                                   source="ai", outcome="warn", research_id=research_id,
+                                   detail={"request_id": request_id, "agent": agent_code,
+                                           "dropped": dropped[:10]})
+                except Exception:
+                    pass
+                events.emit("ai.repair_dropped", research_id=research_id, severity="warning",
+                            payload={"request_id": request_id, "dropped": dropped[:10]})
             errors = safety.validate_schema(structured, schema)
         if errors:
             _set_request_state(request_id, "schema_error", error_code="E_SCHEMA",
@@ -303,8 +317,12 @@ def _build_prompt(agent: dict, payload: dict, schema: dict) -> str:
             f'===PAYLOAD===\n{json.dumps({**brief, "documents": docs}, ensure_ascii=False)}')
 
 
-def _repair(data: dict, schema: dict) -> dict:
-    """Ограниченная попытка исправления формата (ТЗ-02 §3)."""
+def _repair(data: dict, schema: dict, dropped: list | None = None) -> dict:
+    """Ограниченная попытка исправления формата (ТЗ-02 §3).
+
+    ИД-54 (ред. 1.6.3): отброшенные поля собираются в `dropped` — иначе ответ
+    выглядел согласованным со схемой, а часть значений исчезала без следа.
+    """
     if not isinstance(data, dict):
         return data
     props = schema.get("properties", {})
@@ -326,9 +344,11 @@ def _repair(data: dict, schema: dict) -> dict:
             try:
                 v = float(v) if t == "number" else int(float(v))
             except Exception:
+                if dropped is not None:
+                    dropped.append({"field": k, "value": str(v)[:80], "expected": t})
                 continue
         if t == "array" and isinstance(v, list) and "items" in spec:
-            v = [_repair(i, spec["items"]) if isinstance(i, dict) else i for i in v]
+            v = [_repair(i, spec["items"], dropped) if isinstance(i, dict) else i for i in v]
         out[k] = v
     return out
 

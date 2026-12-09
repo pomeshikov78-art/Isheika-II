@@ -367,11 +367,25 @@ def build_pdf(data: dict, path: str) -> str:
     """Печатная версия отчёта. Содержание совпадает с HTML-версией."""
     try:                                   # необязательная типографская вёрстка
         from weasyprint import HTML        # type: ignore
-        from .builder import build_html
-        HTML(string=build_html(data)).write_pdf(path)
-        return path
-    except Exception:
-        pass
+    except ImportError:
+        HTML = None                        # штатная поставка: только стандартная библиотека
+    if HTML is not None:
+        try:
+            from .builder import build_html
+            HTML(string=build_html(data)).write_pdf(path)
+            return path
+        except Exception as exc:           # noqa: BLE001
+            # ИД-54: библиотека есть, но вёрстка не удалась — причина видна,
+            # отчёт собирается встроенной вёрсткой (данные не теряются).
+            try:
+                from .. import journal
+                journal.record("warn", "analytics", "report.pdf_fallback",
+                               message="Типографская вёрстка PDF не удалась — применена встроенная",
+                               source="server", outcome="warn",
+                               research_id=(data.get("research") or {}).get("id"),
+                               detail={"reason": f"{type(exc).__name__}: {exc}"[:250]})
+            except Exception:
+                pass
 
     r = data["research"] or {}
     pp = (data["passport"] or {}).get("passport") or {}

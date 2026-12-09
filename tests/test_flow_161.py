@@ -29,6 +29,11 @@ SIL-01 — повреждённый файл настроек не меняет 
 SIL-02 — повреждённый JSON в поле отмечается предупреждением.
 SIL-03 — потерянное событие ленты и непроведённый аудит видны в журнале.
 QUE-08 — исследование, прерванное перезапуском, помечается и может быть продолжено.
+QUE-09 — автопродолжение прерванных — явная политика (ИД-52, ред. 1.6.3).
+LCK-01 — вторая копия программы на том же каталоге данных не запускается (ИД-53).
+LCK-02 — разные каталоги данных не мешают друг другу.
+SIL-04 — отброшенные при починке поля ответа ИИ видны (ИД-54, ред. 1.6.3).
+SIL-05 — отказ типографской PDF-вёрстки отмечается, отчёт всё равно собирается.
 """
 from __future__ import annotations
 
@@ -522,3 +527,128 @@ class RestartTests(BaseCase):
         self.assertEqual(row["status"], "partial")
         self.assertTrue(db.count("workflow_events", "research_id=? AND event_type=?",
                                  (rid, "research.interrupted")) >= 1)
+
+
+class AutoResumeTests(BaseCase):
+    def test_QUE_09_auto_resume_is_explicit_policy(self):
+        """ИД-52: по умолчанию прерванное ждёт аналитика; политика включает продолжение."""
+        rid = self.make_research("политика автопродолжения")
+        ENG.set_research_state(rid, "queued", reason="постановка")
+        ENG.set_research_state(rid, "running", reason="имитация прежнего процесса")
+        ENG._RUNNING.clear()
+        old = SETTINGS.auto_resume_interrupted
+        started = []
+        original = ENG._run_stages
+
+        def stub(research_id, *a, **k):
+            started.append(research_id)
+
+        ENG._run_stages = stub
+        try:
+            SETTINGS.auto_resume_interrupted = False
+            info = ENG.restore_queue()
+            self.assertEqual(info["auto_resumed"], 0)
+            self.assertEqual(db.one("SELECT status FROM core_researches WHERE id=?", (rid,))["status"],
+                             "partial")
+            # включённая политика: исследование возвращается в очередь с продолжением
+            db.update("core_researches", "id", rid, {"status": "running"})
+            SETTINGS.auto_resume_interrupted = True
+            with _Slots(self, running=1) as slots:
+                slots.occupy(1)                     # место занято — ожидание видно в БД
+                info = ENG.restore_queue()
+                self.assertEqual(info["auto_resumed"], 1)
+                row = db.one("SELECT * FROM research_queue WHERE research_id=?", (rid,))
+                self.assertIsNotNone(row)
+                self.assertEqual(row["resume"], 1)
+                slots.release()
+                ENG._pump()
+                deadline = time.time() + 5
+                while rid not in started and time.time() < deadline:
+                    time.sleep(0.05)
+                self.assertIn(rid, started)
+        finally:
+            SETTINGS.auto_resume_interrupted = old
+            ENG._run_stages = original
+            ENG.cancel(rid)
+            ENG._RUNNING.pop(rid, None)
+
+
+class InstanceLockTests(BaseCase):
+    def test_LCK_01_second_copy_on_same_data_dir_is_refused(self):
+        import tempfile
+
+        from isheika.storage import instance as INST
+        folder = tempfile.mkdtemp()
+        try:
+            path = INST.acquire(folder)
+            self.assertTrue(path.endswith("instance.lock"))
+            self.assertIn("pid=", INST.holder())
+            # вторая копия: тот же каталог — захват невозможен
+            with self.assertRaises(OSError):
+                INST._lock_file(path)
+        finally:
+            INST.release()
+        # после освобождения каталог снова доступен
+        INST.acquire(folder)
+        INST.release()
+
+    def test_LCK_02_different_data_dirs_do_not_conflict(self):
+        import tempfile
+
+        from isheika.storage import instance as INST
+        a, b = tempfile.mkdtemp(), tempfile.mkdtemp()
+        try:
+            INST.acquire(a)
+            fh = INST._lock_file(__import__("os").path.join(b, "instance.lock"))
+            fh.close()                      # другой каталог свободен
+        finally:
+            INST.release()
+
+
+class RepairVisibilityTests(BaseCase):
+    def test_SIL_04_dropped_fields_are_reported(self):
+        """ИД-54: поле исчезало при починке формата, ответ выглядел согласованным."""
+        from isheika.ai import orchestrator as O
+        schema = {"properties": {"score": {"type": "number"}, "title": {"type": "string"}}}
+        dropped: list[dict] = []
+        out = O._repair({"score": "не число", "title": "заголовок"}, schema, dropped)
+        self.assertNotIn("score", out)
+        self.assertEqual(out["title"], "заголовок")
+        self.assertEqual(len(dropped), 1)
+        self.assertEqual(dropped[0]["field"], "score")
+        self.assertEqual(dropped[0]["expected"], "number")
+
+    def test_SIL_05_pdf_fallback_is_logged_and_report_built(self):
+        import os
+        import sys
+        import tempfile
+        import types
+
+        rid = self.make_research("отказ вёрстки PDF")
+        self.add_doc(rid, "Материал для PDF")
+        data = RB.collect(rid)
+        path = os.path.join(tempfile.mkdtemp(), "report.pdf")
+        fake = types.ModuleType("weasyprint")
+
+        class _HTML:
+            def __init__(self, *a, **k):
+                pass
+
+            def write_pdf(self, *a, **k):
+                raise RuntimeError("вёрстка не удалась")
+
+        fake.HTML = _HTML
+        saved = sys.modules.get("weasyprint")
+        sys.modules["weasyprint"] = fake
+        try:
+            before = db.count("ops_journal", "action=?", ("report.pdf_fallback",))
+            from isheika.reports import pdf as PDF
+            PDF.build_pdf(data, path)
+            self.assertEqual(db.count("ops_journal", "action=?", ("report.pdf_fallback",)), before + 1)
+        finally:
+            if saved is None:
+                sys.modules.pop("weasyprint", None)
+            else:
+                sys.modules["weasyprint"] = saved
+        self.assertTrue(os.path.exists(path) and os.path.getsize(path) > 500,
+                        "отчёт не собран встроенной вёрсткой")

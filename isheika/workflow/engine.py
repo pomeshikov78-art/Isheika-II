@@ -163,12 +163,22 @@ def restore_queue() -> dict:
         # ИД-49: исследование, оставшееся running от прежнего процесса, никогда
         # не завершится — помечаем прерванным, чтобы аналитик мог продолжить.
         stale = db.query("SELECT id FROM core_researches WHERE status='running'")
+        resumed = 0
         for r in stale:
             if r["id"] in _RUNNING and _RUNNING[r["id"]].is_alive():
                 continue
             set_research_state(r["id"], "partial", reason="Прервано перезапуском программы")
             events.emit("research.interrupted", research_id=r["id"], severity="warning",
                         payload={"reason": "перезапуск программы"})
+            # ИД-52: автопродолжение — явная политика (по умолчанию выключена).
+            # Включённая: исследование возвращается в очередь с продолжением
+            # незавершённых этапов, а не ждёт нажатия «Продолжить».
+            if SETTINGS.auto_resume_interrupted:
+                set_research_state(r["id"], "queued", reason="Автопродолжение после перезапуска")
+                db.execute("INSERT OR REPLACE INTO research_queue "
+                           "(research_id, resume, correlation_id, created_at) VALUES (?,?,?,?)",
+                           (r["id"], 1, None, iso_now()))
+                resumed += 1
         _QUEUE.clear()
         for r in _queue_rows():
             row = db.one("SELECT status FROM core_researches WHERE id=?", (r["research_id"],))
@@ -187,7 +197,8 @@ def restore_queue() -> dict:
                                                        "left_in_queue": len(_QUEUE)})
         except Exception:
             pass
-    return {"restored": restored, "left_in_queue": len(_QUEUE), "interrupted": len(stale)}
+    return {"restored": restored, "left_in_queue": len(_QUEUE), "interrupted": len(stale),
+            "auto_resumed": resumed, "auto_resume_policy": bool(SETTINGS.auto_resume_interrupted)}
 
 
 def _launch(research_id: str, *, resume: bool, cid: str | None) -> dict:

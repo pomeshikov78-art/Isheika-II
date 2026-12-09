@@ -1144,7 +1144,9 @@ def update_settings(body: dict, *, actor: str = "system") -> dict:
                "ai_mode", "contact_email", "max_docs_per_source", "max_parallel_fetch",
                "privacy_class_max", "http_timeout",
                # ИД-45: предел параллельности и длина очереди настраиваются админом
-               "max_parallel_research", "research_queue_limit"}
+               "max_parallel_research", "research_queue_limit",
+               # ИД-52: политика автопродолжения прерванных исследований
+               "auto_resume_interrupted"}
     bounds = {"max_parallel_research": (1, 16), "research_queue_limit": (0, 64),
               "max_parallel_fetch": (1, 32), "max_docs_per_source": (1, 500)}
     changed = {}

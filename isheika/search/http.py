@@ -170,8 +170,19 @@ def request(url: str, *, method: str = "GET", headers: dict | None = None, data:
                 if connector:
                     try:
                         bj = json.loads(body) if body.strip().startswith(("{", "[")) else None
-                    except Exception:
+                    except Exception as exc:      # noqa: BLE001
+                        # ИД-54: учёт квоты по ответу невозможен — причина видна,
+                        # выборка продолжается без учёта этого ответа.
                         bj = None
+                        try:
+                            from .. import journal
+                            journal.record("warn", "connector", "connector.quota_unparsed",
+                                           message=f'{conn["code"]}: ответ не разобран для учёта квоты',
+                                           source="connector", outcome="warn", research_id=research_id,
+                                           detail={"connector": conn["code"],
+                                                   "reason": f"{type(exc).__name__}: {exc}"[:200]})
+                        except Exception:
+                            pass
                     quota.record_response(conn, bytes_read=len(raw), headers=rh,
                                           body_json=bj if isinstance(bj, dict) else None)
                 return {**payload, "cached": False}

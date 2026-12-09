@@ -1240,6 +1240,16 @@ def start_slo_scheduler(interval: int | None = None) -> "threading.Thread | None
 def main(*, open_browser: bool = False, port_auto: bool = False) -> int:
     from ..config import configure_console
     configure_console()
+    # ИД-53: одна копия программы на каталог данных (иначе удваиваются запуски)
+    from ..storage import instance as _instance
+    from ..config import DATA_DIR as _DATA_DIR
+    try:
+        _instance.acquire(_DATA_DIR)
+    except CoreError as exc:
+        # ИД-53: внятное сообщение вместо трассировки — что делать, понятно сразу
+        print(f"Запуск невозможен: {exc.error.message}", flush=True)
+        print(f"Каталог данных: {_DATA_DIR}", flush=True)
+        return 1
     httpd = serve_auto(port=SETTINGS.port, port_auto=port_auto)
     start_slo_scheduler()
     # ИД-49: очередь ожидания переживает перезапуск — восстанавливаем и запускаем
@@ -1279,6 +1289,7 @@ def main(*, open_browser: bool = False, port_auto: bool = False) -> int:
         pass
     finally:
         httpd.server_close()
+        _instance.release()
     return 0
 
 

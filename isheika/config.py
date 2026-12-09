@@ -57,6 +57,9 @@ class Settings:
     max_parallel_research: int = 4
     # ИД-45: лишние запуски ждут в очереди, а не отклоняются
     research_queue_limit: int = 16
+    # ИД-52: продолжать ли прерванные перезапуском исследования автоматически.
+    # По умолчанию выключено: возобновление работы — решение аналитика.
+    auto_resume_interrupted: bool = False
     user_agent: str = "IsheikaNTR-AI/0.1 (open scientific and technical intelligence; contact: unset)"
     contact_email: str = ""                    # для polite pool Crossref / Unpaywall
     # --- лимиты исследования

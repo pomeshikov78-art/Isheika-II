@@ -110,7 +110,12 @@ def main() -> int:
         print("Не удалось войти — дальнейшие проверки бессмысленны")
         return 1
     check("auth/me", "GET", "/api/v1/auth/me")
-    check("settings", "GET", "/api/v1/settings", right="settings.read")
+    cfg = check("settings", "GET", "/api/v1/settings", right="settings.read")
+    # ИД-52: политика автопродолжения прерванных видна и по умолчанию выключена
+    _pub = (cfg or {}).get("settings", cfg or {})
+    _pol = _pub.get("auto_resume_interrupted")
+    results.append((_pol is False, "автопродолжение прерванных выключено по умолчанию", 200,
+                    f"auto_resume_interrupted={_pol}"))
 
     # --- система и реестры
     sysd = check("system", "GET", "/api/v1/system")
