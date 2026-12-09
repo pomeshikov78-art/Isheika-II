@@ -300,6 +300,16 @@ def upsert_claim(research_id: str, *, text: str, ctype: str, section: str,
     Статус проверки и связи не сбрасываются.
     """
     text = (text or "")[:2000]
+    # ИД-35: утверждение и его связи записываются одной транзакцией.
+    with db.transaction():
+        return _upsert_claim_atomic(research_id, text=text, ctype=ctype, section=section,
+                                    produced_by=produced_by, doc_ids=doc_ids,
+                                    link_from_kind=link_from_kind)
+
+
+def _upsert_claim_atomic(research_id: str, *, text: str, ctype: str, section: str,
+                         produced_by: str, doc_ids: list[str] | None,
+                         link_from_kind: str) -> str:
     row = db.one("""SELECT id FROM knowledge_claims
                     WHERE research_id=? AND section=? AND claim_text=?""",
                  (research_id, section, text))
@@ -365,10 +375,21 @@ def _detect_contradictions(research_id: str) -> None:
                 break
 
 
-def evidence_for(research_id: str, claim_id: str | None = None) -> list[dict]:
+EVIDENCE_WINDOW = 500
+
+
+def evidence_for(research_id: str, claim_id: str | None = None, *,
+                 limit: int = EVIDENCE_WINDOW) -> list[dict]:
     if claim_id:
         return db.query("SELECT * FROM evidence_items WHERE claim_id=? ORDER BY quality DESC", (claim_id,))
-    return db.query("SELECT * FROM evidence_items WHERE research_id=? ORDER BY quality DESC LIMIT 500", (research_id,))
+    return db.query("SELECT * FROM evidence_items WHERE research_id=? ORDER BY quality DESC LIMIT ?",
+                    (research_id, int(limit)))
+
+
+def evidence_window(research_id: str, limit: int = EVIDENCE_WINDOW) -> dict:
+    """ИД-41: видно, что выборка доказательств ограничена окном, а не полная."""
+    total = db.count("evidence_items", "research_id=?", (research_id,))
+    return {"total": total, "window": int(limit), "truncated": total > int(limit)}
 
 
 def summary(research_id: str) -> dict:

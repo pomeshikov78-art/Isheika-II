@@ -56,9 +56,9 @@ def init_db() -> None:
                 conn.executescript(f.read())
         conn.execute("INSERT OR IGNORE INTO meta_migrations(version, applied_at) VALUES (?,?)",
                      ("0001_init", iso_now()))
+        # ИД-44: схема выполняется один раз; миграции идемпотентны и создают
+        # недостающее сами. Повторный прогон всего скрипта был лишней работой.
         migrate.apply_all(conn)
-        with open(SCHEMA_PATH, encoding="utf-8") as f:
-            conn.executescript(f.read())
 
 
 def query(sql: str, params: Iterable[Any] = ()) -> list[dict]:
@@ -139,20 +139,33 @@ def count(table: str, where: str = "1=1", params: Iterable[Any] = ()) -> int:
 
 
 class transaction:
-    """Контекст транзакции (ТЗ-06 §9.1)."""
+    """Контекст транзакции (ТЗ-06 §9.1, ИД-35 ред. 1.6.0).
+
+    Многозаписные операции (документ → вхождение → связь, утверждение → связи)
+    должны быть атомарны: сбой на середине оставлял документ без вхождения,
+    который не виден в корпусе, но участвует в дедупликации — материал терялся.
+
+    Контекст реентерабельный: вложенный вызов присоединяется к внешней
+    транзакции, а не открывает вторую (SQLite этого не допускает).
+    """
 
     def __enter__(self):
         _LOCK.acquire()
         self.conn = connect()
-        self.conn.execute("BEGIN IMMEDIATE")
+        self.depth = getattr(_LOCAL, "tx_depth", 0)
+        if self.depth == 0:
+            self.conn.execute("BEGIN IMMEDIATE")
+        _LOCAL.tx_depth = self.depth + 1
         return self.conn
 
     def __exit__(self, exc_type, exc, tb):
         try:
-            if exc_type is None:
-                self.conn.execute("COMMIT")
-            else:
-                self.conn.execute("ROLLBACK")
+            _LOCAL.tx_depth = self.depth
+            if self.depth == 0:
+                if exc_type is None:
+                    self.conn.execute("COMMIT")
+                else:
+                    self.conn.execute("ROLLBACK")
         finally:
             _LOCK.release()
         return False

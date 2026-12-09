@@ -147,6 +147,32 @@ def classify_relation(old: dict, doc: Document) -> tuple[str, float, str]:
     return "EXACT_DUPLICATE", 0.95, "совпадение идентификатора или текстового отпечатка"
 
 
+def _authors_of(row: dict) -> list[str]:
+    """Авторы строки БД: поле хранится JSON-текстом."""
+    a = row.get("authors")
+    if isinstance(a, str):
+        try:
+            a = json.loads(a)
+        except Exception:  # noqa: BLE001
+            a = []
+    return a if isinstance(a, list) else []
+
+
+def _same_work(old: dict, doc: Document) -> bool:
+    """ИД-34: совпадение заголовка и года ещё не означает тот же материал.
+
+    Разные статьи с одинаковым названием («Введение», «Editorial») склеивались
+    в один логический документ, и второй материал терялся безвозвратно.
+    Требуется совпадение авторов, а при их отсутствии — совпадение текста.
+    """
+    ak_old, ak_new = _author_key(_authors_of(old)), _author_key(doc.authors)
+    if ak_old and ak_new:
+        return ak_old == ak_new
+    bh_old = old.get("body_hash") or norm.body_hash(old.get("abstract"), old.get("text_excerpt"))
+    bh_new = norm.body_hash(doc.abstract, doc.text_excerpt)
+    return bool(bh_new) and bh_old == bh_new
+
+
 def find_candidate(doc: Document) -> tuple[dict | None, str, float]:
     """Поиск существующего логического документа по нормативным шагам 1–5."""
     doi = (doc.doi or "").lower().strip()
@@ -163,20 +189,31 @@ def find_candidate(doc: Document) -> tuple[dict | None, str, float]:
         return db.dec(row, "identifiers", "authors", "organizations"), basis, 0.98
     nt = normalized_title(doc.title)
     if nt:
-        row = db.one("""SELECT * FROM content_documents WHERE normalized_title=?
-                        AND ifnull(publication_year,0)=ifnull(?,0) LIMIT 1""",
-                     (nt, int((doc.published_at or "0")[:4]) if (doc.published_at or "")[:4].isdigit() else 0))
-        if row:
-            return db.dec(row, "identifiers", "authors", "organizations"), "title_year", 0.9
+        for row in db.query("""SELECT * FROM content_documents WHERE normalized_title=?
+                               AND ifnull(publication_year,0)=ifnull(?,0) LIMIT 25""",
+                            (nt, int((doc.published_at or "0")[:4]) if (doc.published_at or "")[:4].isdigit() else 0)):
+            if _same_work(row, doc):
+                return db.dec(row, "identifiers", "authors", "organizations"), "title_year", 0.9
     if doc.content_hash:
-        row = db.one("SELECT * FROM content_documents WHERE content_hash=?", (doc.content_hash,))
-        if row:
-            return db.dec(row, "identifiers", "authors", "organizations"), "content_hash", 0.9
+        for row in db.query("SELECT * FROM content_documents WHERE content_hash=? LIMIT 25", (doc.content_hash,)):
+            if _same_work(row, doc):
+                return db.dec(row, "identifiers", "authors", "organizations"), "content_hash", 0.9
+    nt_doc = normalized_title(doc.title)
+    bh_doc = norm.body_hash(doc.abstract, doc.text_excerpt)
+    # ИД-36: решение принимается по РАВЕНСТВУ заголовка либо текста, поэтому
+    # кандидаты берутся индексными выборками, а не перебором последних 2000
+    # документов: окно молча отключало дедупликацию на большом корпусе.
+    cand: dict[str, dict] = {}
+    if nt_doc:
+        for r in db.query("SELECT * FROM content_documents WHERE normalized_title=? LIMIT 50", (nt_doc,)):
+            cand[r["id"]] = r
+    if bh_doc:
+        for r in db.query("SELECT * FROM content_documents WHERE body_hash=? LIMIT 50", (bh_doc,)):
+            cand[r["id"]] = r
     if doc.simhash:
-        nt_doc = normalized_title(doc.title)
         body_doc = _body_key(doc.abstract, doc.text_excerpt)
-        for r in db.query("SELECT * FROM content_documents WHERE simhash IS NOT NULL ORDER BY created_at DESC LIMIT 2000"):
-            h = norm.hamming(r["simhash"], doc.simhash)
+        for r in cand.values():
+            h = norm.hamming(r["simhash"] or "", doc.simhash)
             if h > TEXT_MATCH_HAMMING:
                 continue
             # Шаг 4 — ТЕКСТОВЫЙ ОТПЕЧАТОК. Simhash теряет короткие токены, поэтому
@@ -196,7 +233,9 @@ def semantic_candidates(doc: Document, limit: int = 5) -> list[dict]:
     out = []
     if not doc.simhash:
         return out
-    for r in db.query("SELECT id, title, simhash, doi FROM content_documents WHERE simhash IS NOT NULL LIMIT 2000"):
+    b1, b2 = norm.simhash_bands(doc.simhash)
+    for r in db.query("""SELECT id, title, simhash, doi FROM content_documents
+                         WHERE simhash_b1=? OR simhash_b2=? LIMIT 500""", (b1, b2)):
         h = norm.hamming(r["simhash"], doc.simhash)
         if 0 < h <= SEMANTIC_CANDIDATE_HAMMING and normalized_title(r["title"] or "") != normalized_title(doc.title):
             out.append({"document_id": r["id"], "title": r["title"], "hamming": h,
@@ -255,6 +294,15 @@ def store(research_id: str, doc: Document, *, search_job_id: str | None = None,
     логический документ уже существует: происхождение не теряется.
     """
     doc = norm.normalize(doc)
+    # ИД-35: документ, вхождение, кластер и связь записываются одной транзакцией.
+    with db.transaction():
+        return _store_atomic(research_id, doc, search_job_id=search_job_id, branch=branch,
+                             expression=expression)
+
+
+def _store_atomic(research_id: str, doc: Document, *, search_job_id: str | None = None,
+                  branch: str | None = None, expression: str | None = None) -> dict:
+    """Запись обнаружения внутри транзакции (ИД-35)."""
     blob_id, sha = blob_of(doc)
     key, basis = logical_key(doc)
     existing, match_basis, conf = find_candidate(doc)
@@ -282,6 +330,8 @@ def store(research_id: str, doc: Document, *, search_job_id: str | None = None,
             "abstract": doc.abstract, "text_excerpt": doc.text_excerpt, "license": doc.license,
             "oa_status": doc.oa_status, "doi": doc.doi, "external_id": doc.external_id,
             "identifiers": doc.identifiers, "content_hash": doc.content_hash, "simhash": doc.simhash,
+            "body_hash": norm.body_hash(doc.abstract, doc.text_excerpt),
+            "simhash_b1": norm.simhash_bands(doc.simhash)[0], "simhash_b2": norm.simhash_bands(doc.simhash)[1],
             "extraction_status": "NORMALIZED", "deduplication_status": "UNIQUE",
             "duplicate_of_document_id": None, "evidence_class": doc.evidence_class,
             "independence_group": doc.independence_group,
@@ -341,6 +391,8 @@ def store(research_id: str, doc: Document, *, search_job_id: str | None = None,
                 "abstract": doc.abstract, "text_excerpt": doc.text_excerpt, "license": doc.license,
                 "oa_status": doc.oa_status, "doi": doc.doi, "external_id": doc.external_id,
                 "identifiers": doc.identifiers, "content_hash": doc.content_hash, "simhash": doc.simhash,
+                "body_hash": norm.body_hash(doc.abstract, doc.text_excerpt),
+                "simhash_b1": norm.simhash_bands(doc.simhash)[0], "simhash_b2": norm.simhash_bands(doc.simhash)[1],
                 "extraction_status": "NORMALIZED", "deduplication_status": "CLUSTERED",
                 "duplicate_of_document_id": existing["id"], "evidence_class": doc.evidence_class,
                 "independence_group": doc.independence_group, "origin_class": origin_class_of(doc),
@@ -393,10 +445,11 @@ def confirm_relation(from_document_id: str, to_document_id: str, relation_type: 
     """Ручное подтверждение связи (шаг 6) — при неоднозначности."""
     if relation_type not in RELATION_TYPES:
         raise ValueError(f"Неизвестный тип связи: {relation_type}")
-    cid = _ensure_cluster(from_document_id, to_document_id, relation_type, 1.0,
-                          "подтверждено аналитиком", decided_by=user_id)
-    db.update("content_documents", "id", from_document_id,
-              {"deduplication_status": "CLUSTERED", "updated_at": iso_now()})
+    with db.transaction():
+        cid = _ensure_cluster(from_document_id, to_document_id, relation_type, 1.0,
+                              "подтверждено аналитиком", decided_by=user_id)
+        db.update("content_documents", "id", from_document_id,
+                  {"deduplication_status": "CLUSTERED", "updated_at": iso_now()})
     return {"cluster_id": cid, "relation": relation_type, "decided_by": user_id}
 
 

@@ -84,6 +84,28 @@ def content_hash(doc: Document) -> str:
     return hashlib.sha256(f"{base}|{year}".encode()).hexdigest()
 
 
+def body_hash(abstract: str | None, excerpt: str | None) -> str:
+    """Отпечаток содержимого материала (ИД-34, ред. 1.6.0).
+
+    Заголовок и год не различают разные статьи с одинаковым названием
+    («Введение», «Editorial»), поэтому тождественность подтверждается текстом.
+    Пустой текст даёт пустой отпечаток: сравнивать нечего.
+    """
+    body = " ".join(((abstract or "") + " " + (excerpt or "")).lower().split())
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()[:32] if body else ""
+
+
+def simhash_bands(sh: str | None) -> tuple[str, str]:
+    """Полосы отпечатка для поиска близких кандидатов по индексу (ИД-36).
+
+    Полный перебор корпуса не нужен: близкие отпечатки почти всегда совпадают
+    хотя бы в одной 16-битной полосе. Полосы используются только для отбора
+    кандидатов, окончательное решение принимает расстояние Хэмминга.
+    """
+    sh = (sh or "").rjust(16, "0")
+    return sh[:4], sh[-4:]
+
+
 def simhash(text: str, bits: int = 64) -> str:
     tokens = re.findall(r"\w{3,}", (text or "").lower())
     if not tokens:
@@ -101,9 +123,21 @@ def simhash(text: str, bits: int = 64) -> str:
 
 
 def hamming(a: str, b: str) -> int:
+    """Расстояние Хэмминга между отпечатками.
+
+    ИД-42 (ред. 1.6.0): пустой отпечаток — это «сравнивать нечего» (64),
+    а повреждённый — дефект данных: он больше не маскируется под «разные»,
+    а отмечается предупреждением в журнале.
+    """
+    if not a or not b:
+        return 64
     try:
         return bin(int(a, 16) ^ int(b, 16)).count("1")
-    except Exception:
+    except (TypeError, ValueError):
+        from .. import journal
+        journal.record("warn", "system", "dedup.bad_simhash",
+                       message="Повреждённый текстовый отпечаток документа: дедупликация по тексту пропущена",
+                       detail={"a": str(a)[:32], "b": str(b)[:32]})
         return 64
 
 

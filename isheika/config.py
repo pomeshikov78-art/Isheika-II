@@ -51,6 +51,8 @@ class Settings:
     respect_robots: bool = True
     http_timeout: float = 20.0
     max_parallel_fetch: int = 8
+    # ИД-44: предел одновременных исследований (каждое — поток + до 8 потоков выборки)
+    max_parallel_research: int = 4
     user_agent: str = "IsheikaNTR-AI/0.1 (open scientific and technical intelligence; contact: unset)"
     contact_email: str = ""                    # для polite pool Crossref / Unpaywall
     # --- лимиты исследования

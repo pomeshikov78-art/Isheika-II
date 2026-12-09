@@ -412,11 +412,51 @@ def migrate_0008_idempotency(conn) -> dict:
     return {"tables_created": ["ops_idempotency"] if created else []}
 
 
+def migrate_0009_integrity_scale(conn) -> dict:
+    """Целостность и масштаб дедупликации (ИД-34/ИД-36/ИД-37, ред. 1.6.0).
+
+    * body_hash — отпечаток содержимого: заголовок и год не различают разные
+      статьи с одинаковым названием, и они склеивались в один документ;
+    * simhash_b1/b2 — полосы отпечатка для отбора близких кандидатов по индексу
+      вместо перебора последних 2000 документов (окно молча теряло дубли);
+    * индексы под фактические запросы дедупликации и выборок доказательств.
+    """
+    from ..search.normalize import body_hash, simhash_bands
+    cols = _cols(conn, "content_documents")
+    added = []
+    for col in ("body_hash", "simhash_b1", "simhash_b2"):
+        if col not in cols:
+            conn.execute(f"ALTER TABLE content_documents ADD COLUMN {col} TEXT")
+            added.append(col)
+    filled = 0
+    rows = conn.execute("""SELECT id, abstract, text_excerpt, simhash FROM content_documents
+                           WHERE body_hash IS NULL OR simhash_b1 IS NULL""").fetchall()
+    for r in rows:
+        b1, b2 = simhash_bands(r["simhash"])
+        conn.execute("UPDATE content_documents SET body_hash=?, simhash_b1=?, simhash_b2=? WHERE id=?",
+                     (body_hash(r["abstract"], r["text_excerpt"]), b1, b2, r["id"]))
+        filled += 1
+    for sql in (
+        "CREATE INDEX IF NOT EXISTS ix_documents_ntitle ON content_documents(normalized_title, publication_year)",
+        "CREATE INDEX IF NOT EXISTS ix_documents_chash ON content_documents(content_hash)",
+        "CREATE INDEX IF NOT EXISTS ix_documents_body ON content_documents(body_hash)",
+        "CREATE INDEX IF NOT EXISTS ix_documents_doi_l ON content_documents(lower(doi))",
+        "CREATE INDEX IF NOT EXISTS ix_documents_band1 ON content_documents(simhash_b1)",
+        "CREATE INDEX IF NOT EXISTS ix_documents_band2 ON content_documents(simhash_b2)",
+        "CREATE INDEX IF NOT EXISTS ix_evidence_research ON evidence_items(research_id)",
+        "CREATE INDEX IF NOT EXISTS ix_links_research ON knowledge_links(research_id)",
+        "CREATE INDEX IF NOT EXISTS ix_relations_pair ON content_relations(from_document_id, to_document_id, relation_type)",
+    ):
+        conn.execute(sql)
+    return {"columns_added": added, "documents_backfilled": filled, "indexes_created": 9}
+
+
 MIGRATIONS = [("0002_tz_v11", migrate_0002), ("0003_observability", migrate_0003_observability),
               ("0004_ops", migrate_0004_ops), ("0005_boot_log", migrate_0005_boot_log),
               ("0006_journal", migrate_0006_journal),
               ("0007_translation", migrate_0007_translation),
-              ("0008_idempotency", migrate_0008_idempotency)]
+              ("0008_idempotency", migrate_0008_idempotency),
+              ("0009_integrity_scale", migrate_0009_integrity_scale)]
 
 
 def apply_all(conn) -> list[dict]:

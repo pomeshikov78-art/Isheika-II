@@ -162,7 +162,10 @@ def _reverse_glossary() -> dict:
         if not key or " " in key:
             continue
         words.setdefault(key, en)
-        stems.setdefault(_stem_ru(key), en)
+        # ИД-40: основа — не доказательство перевода. «систематика» и «система»
+        # имеют общую основу, но означают разное; храним все слова основы
+        # и проверяем длину/префикс, чтобы отличить словоформу от другого слова.
+        stems.setdefault(_stem_ru(key), []).append((key, en))
     _REVERSE = {"phrases": phrases, "words": words, "stems": stems,
                 "version": g.get("version", "G-0.0.0")}
     return _REVERSE
@@ -181,7 +184,16 @@ def _en_from_glossary(text: str, tokens: list[str]) -> tuple[list[str], list[str
                 phrases.append(en)
     words: list[str] = []
     for t in tokens:
-        en = rev["words"].get(t.lower()) or rev["stems"].get(_stem_ru(t))
+        # точное слово важнее основы; основа — только для длинных словоформ
+        word = t.lower()
+        en = rev["words"].get(word)
+        if not en and len(word) >= 6:
+            # словоформа отличается от словарного слова окончанием (≤ 3 знака)
+            # и совпадает с ним до окончания; иначе это другое слово
+            hits = {e for w, e in rev["stems"].get(_stem_ru(word), [])
+                    if abs(len(word) - len(w)) <= 3 and word[:max(1, len(w) - 2)] == w[:max(1, len(w) - 2)]}
+            if len(hits) == 1:
+                en = hits.pop()
         if en and en not in words and not any(en in p for p in phrases):
             words.append(en)
     return phrases[:4], words[:4]

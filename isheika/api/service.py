@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets as pysecrets
 import time
 from typing import Any
@@ -107,12 +108,31 @@ def audit(actor: str, action: str, kind: str | None = None, entity_id: str | Non
         pass
 
 
+QUERY_MAX_LEN = 512
+
+
+def validate_query(text: str) -> str:
+    """Проверка поискового запроса (ИД-39, ред. 1.6.0).
+
+    Пробельный запрос давал ядро [''] и выражение ("") — источники получали
+    пустую фразу; «!!! ???» становилось термином; длина не ограничивалась.
+    """
+    raw = " ".join((text or "").split())
+    if not raw:
+        raise CoreError("E_VALIDATION", "Не задан поисковый запрос")
+    if len(re.findall(r"[\w]", raw, flags=re.UNICODE)) < 2:
+        raise CoreError("E_VALIDATION",
+                        "Запрос не содержит значимых символов: укажите тему словами или обозначением")
+    if len(raw) > QUERY_MAX_LEN:
+        raise CoreError("E_VALIDATION",
+                        f"Запрос длиннее {QUERY_MAX_LEN} символов: сократите формулировку")
+    return raw
+
+
 # ------------------------------------------------------------------ исследования
 def create_research(body: dict, *, actor: str = "system") -> dict:
     title = (body.get("title") or body.get("query") or "").strip()
-    query_text = (body.get("query") or title).strip()
-    if not query_text:
-        raise CoreError("E_VALIDATION", "Не задан поисковый запрос")
+    query_text = validate_query(body.get("query") or title)
     project = loader.default_project()
     countries = body.get("countries")
     if countries == "all" or countries is None:
@@ -232,7 +252,7 @@ def update_query(rid: str, body: dict, *, actor: str = "system") -> dict:
 
 
 def preview_query(body: dict) -> dict:
-    q = QP.parse(body.get("query") or "")
+    q = QP.parse(validate_query(body.get("query") or ""))
     ex = EX.build(q, languages=body.get("languages") or ["ru", "en"])
     conns = SM.select_connectors({"categories": body.get("categories"),
                                   "access_max": body.get("access_max", "A1"),

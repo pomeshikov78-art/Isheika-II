@@ -11,6 +11,7 @@ import traceback
 from typing import Callable
 
 from .. import telemetry
+from ..config import SETTINGS
 from ..contracts import CoreError, iso_now, new_id
 from ..states import assert_transition
 from ..storage import db
@@ -136,8 +137,18 @@ def is_cancelled(research_id: str) -> bool:
 def start(research_id: str, *, resume: bool = False) -> dict:
     """Запуск (или продолжение) исследования в фоновом потоке."""
     with _LOCK:
+        # ИД-44: реестр потоков чистится от завершённых и ограничен по размеру:
+        # без предела десятки одновременных исследований исчерпывали потоки ОС.
+        for rid_done in [r for r, th in _RUNNING.items() if not th.is_alive()]:
+            _RUNNING.pop(rid_done, None)
+            _CANCEL.pop(rid_done, None)
         if research_id in _RUNNING and _RUNNING[research_id].is_alive():
             return {"status": "already_running", "research_id": research_id}
+        limit = max(1, int(SETTINGS.max_parallel_research))
+        if len(_RUNNING) >= limit:
+            raise CoreError("E_QUOTA",
+                            f"Одновременно выполняется {len(_RUNNING)} исследований (предел {limit}). "
+                            "Дождитесь завершения или отмените одно из них.")
         _CANCEL[research_id] = threading.Event()
     create_workflow(research_id)
     if resume:

@@ -192,6 +192,10 @@ class JournalTests(BaseCase):
         res = J.prune(days=30)
         self.assertGreaterEqual(res["removed_by_age"], 1)
         self.assertFalse(db.one("SELECT * FROM ops_journal WHERE id=?", (old_id,)))
+        # ИД-43: испытание создаёт свой объём записей, а не рассчитывает на журнал,
+        # накопленный соседними испытаниями (порядок запуска больше не влияет).
+        for i in range(12):
+            J.record("info", "action", "test.cap", f"запись объёма {i}")
         total = db.count("ops_journal")
         res = J.prune(days=0, max_rows=max(1, total - 5))
         self.assertGreaterEqual(res["removed_by_cap"], 1)

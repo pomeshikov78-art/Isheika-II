@@ -75,7 +75,7 @@ def r_users(req, m, body):
 @route("GET", r"/api/v1/researches")
 def r_list(req, m, body):
     S.require(req.session, "research.read")
-    return {"items": S.list_researches(limit=int(req.qs.get("limit", 50)), status=req.qs.get("status"))}
+    return {"items": S.list_researches(limit=qs_int(req, "limit", 50), status=req.qs.get("status"))}
 
 
 @route("POST", r"/api/v1/researches")
@@ -127,11 +127,12 @@ def r_docs(req, m, body):
     rid = req.qs.get("research_id")
     if not rid:
         raise CoreError("E_VALIDATION", "Не указан research_id")
-    return S.list_documents(rid, cls=req.qs.get("class"), country=req.qs.get("country"),
+    return S.list_documents(rid, cls=qs_choice(req, "class", ("DIRECT", "ADJACENT", "BELOW_THRESHOLD")),
+                            country=req.qs.get("country"),
                             doc_type=req.qs.get("type"), language=req.qs.get("language"),
                             min_score=float(req.qs["min_score"]) if req.qs.get("min_score") else None,
-                            q=req.qs.get("q"), limit=int(req.qs.get("limit", 50)),
-                            offset=int(req.qs.get("offset", 0)), sort=req.qs.get("sort", "score"))
+                            q=req.qs.get("q"), limit=qs_int(req, "limit", 50),
+                            offset=qs_int(req, "offset", 0), sort=req.qs.get("sort", "score"))
 
 
 @route("GET", r"/api/v1/documents/([^/]+)")
@@ -228,7 +229,7 @@ def r_sources(req, m, body):
     return S.sources(category=req.qs.get("category"), country=req.qs.get("country"),
                      access=req.qs.get("access"), status=req.qs.get("status"),
                      marker=req.qs.get("marker"), q=req.qs.get("q"),
-                     limit=int(req.qs.get("limit", 100)), offset=int(req.qs.get("offset", 0)))
+                     limit=qs_int(req, "limit", 100), offset=qs_int(req, "offset", 0))
 
 
 @route("GET", r"/api/v1/sources/stats")
@@ -373,14 +374,14 @@ def r_report_gen(req, m, body):
 @route("GET", r"/api/v1/logs")
 def r_logs(req, m, body):
     S.require(req.session, "logs.read")
-    return S.logs(req.qs.get("research_id"), limit=int(req.qs.get("limit", 200)), kind=req.qs.get("kind", "all"))
+    return S.logs(req.qs.get("research_id"), limit=qs_int(req, "limit", 200), kind=req.qs.get("kind", "all"))
 
 
 @route("GET", r"/api/v1/events")
 def r_events(req, m, body):
     S.require(req.session, "research.read")
     return {"items": events.history(req.qs.get("research_id"), after=req.qs.get("after"),
-                                    limit=int(req.qs.get("limit", 200)))}
+                                    limit=qs_int(req, "limit", 200))}
 
 
 # ------------------------------------------------------------------ каталог v1.1 (ИД-04)
@@ -400,8 +401,9 @@ def r_search_results(req, m, body):
     rid = req.qs.get("research_id")
     if not rid:
         raise CoreError("E_VALIDATION", "Не указан research_id")
-    return S.search_results(rid, cls=req.qs.get("class"), limit=int(req.qs.get("limit", 100)),
-                            offset=int(req.qs.get("offset", 0)))
+    return S.search_results(rid, cls=qs_choice(req, "class", ("DIRECT", "ADJACENT", "BELOW_THRESHOLD")),
+                            limit=qs_int(req, "limit", 100),
+                            offset=qs_int(req, "offset", 0))
 
 
 @route("GET", r"/api/v1/technologies")
@@ -520,7 +522,7 @@ def r_document_graph(req, m, body):
     S.require(req.session, "research.read")
     types = [t for t in (req.qs.get("types", "") or "").split(",") if t]
     return S.document_graph(req.qs.get("research_id", ""), types,
-                            limit=int(req.qs.get("limit", "300")))
+                            limit=qs_int(req, "limit", 300))
 
 
 @route("GET", r"/api/v1/assessments/diff")
@@ -556,7 +558,7 @@ def r_slo_probes(req, m, body):
 def r_alerts(req, m, body):
     """Алерты эксплуатации с доказательствами и справочником правил."""
     S.require(req.session, "logs.read")
-    return S.alerts_list(req.qs.get("state", "active"), int(req.qs.get("limit", "200")))
+    return S.alerts_list(req.qs.get("state", "active"), qs_int(req, "limit", 200))
 
 
 @route("POST", r"/api/v1/alerts/evaluate")
@@ -611,7 +613,7 @@ def r_boot_history(req, m, body):
     S.require(req.session, "logs.read")
     from .. import boot
     from ..storage import db
-    limit = int(req.qs.get("limit", "300"))
+    limit = qs_int(req, "limit", 300)
     rows = db.query("SELECT * FROM ops_boot_log ORDER BY at DESC, rowid DESC LIMIT ?", (limit,))
     return {"items": rows, "total": len(rows), "current_boot_id": boot.BOOT_ID}
 
@@ -628,7 +630,7 @@ def r_journal(req, m, body):
                           request_id=q.get("request_id"), outcome=q.get("outcome"),
                           q=q.get("q"), since=q.get("since"), until=q.get("until"),
                           fingerprint_=q.get("fingerprint"),
-                          limit=int(q.get("limit", "200")), offset=int(q.get("offset", "0")))
+                          limit=qs_int(req, "limit", 200), offset=qs_int(req, "offset", 0))
 
 
 @route("GET", r"/api/v1/journal/stats")
@@ -641,7 +643,7 @@ def r_journal_stats(req, m, body):
 def r_journal_errors(req, m, body):
     """Дефекты, сгруппированные по подписи: одинаковые падения — один дефект."""
     S.require(req.session, "logs.read")
-    return S.journal_errors(limit=int(req.qs.get("limit", "50")), since=req.qs.get("since"))
+    return S.journal_errors(limit=qs_int(req, "limit", 50), since=req.qs.get("since"))
 
 
 @route("POST", r"/api/v1/journal/client")
@@ -758,6 +760,41 @@ def static_target(path: str) -> str | None:
 
 PUBLIC_PATHS = {"/api/v1/auth/login", "/api/v1/system", "/api/v1/countries", "/api/v1/boot-log",
                 "/api/v1/journal/client"}
+
+
+def qs_int(req, name: str, default: int, *, lo: int | None = None, hi: int | None = None) -> int:
+    """Целочисленный параметр строки запроса (ИД-38, ред. 1.6.0).
+
+    Раньше `int(req.qs.get("limit"))` падал на опечатке клиента: вместо 422
+    возвращался 500 E_INTERNAL и в журнал действий писалась «ошибка сервера»,
+    которую диагностика считала повторяющимся дефектом. Отрицательный предел
+    SQLite понимает как «без предела» — `limit=-1` выгружал всю таблицу.
+    """
+    limits = {"limit": (0, 1000), "offset": (0, 1_000_000)}
+    d_lo, d_hi = limits.get(name, (0, 1_000_000))
+    lo = d_lo if lo is None else lo
+    hi = d_hi if hi is None else hi
+    raw = req.qs.get(name)
+    if raw is None or raw == "":
+        return default
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        raise CoreError("E_VALIDATION", f"Параметр {name} должен быть целым числом")
+    if not lo <= value <= hi:
+        raise CoreError("E_VALIDATION", f"Параметр {name} вне допустимого диапазона {lo}…{hi}")
+    return value
+
+
+def qs_choice(req, name: str, allowed: tuple[str, ...]) -> str | None:
+    """Параметр-перечисление: неизвестное значение — 422, а не пустая выдача."""
+    raw = req.qs.get(name)
+    if not raw:
+        return None
+    value = raw.upper()
+    if value not in allowed:
+        raise CoreError("E_VALIDATION", f"Параметр {name}: допустимы {', '.join(allowed)}")
+    return value
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1022,7 +1059,7 @@ class Handler(BaseHTTPRequestHandler):
                                     correlation_id=q.get("cid"), q=q.get("q"),
                                     since=q.get("since"), until=q.get("until"),
                                     fingerprint_=q.get("fingerprint"),
-                                    limit=int(q.get("limit", "5000")))
+                                    limit=qs_int(self, "limit", 5000, hi=50_000))
         except CoreError as e:
             return self._err(e)
         ctype = {"json": "application/json; charset=utf-8",

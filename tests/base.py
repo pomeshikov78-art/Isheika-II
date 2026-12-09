@@ -20,9 +20,48 @@ def ensure_seed() -> None:
         _SEEDED = True
 
 
+# Порядок удаления: сначала дочерние записи, затем родительские.
+_CLEANUP_ORDER = [
+    "knowledge_links", "evidence_items", "knowledge_claims", "evidence_independence_groups",
+    "analytics_trl_criterion_evidence", "analytics_quality", "analytics_confidence",
+    "forecast_points", "forecast_runs", "analytics_trl", "analytics_feasibility",
+    "search_results", "content_relations", "content_cluster_members", "content_clusters",
+    "content_occurrences", "document_translations", "content_documents", "content_blobs",
+    "search_jobs", "workflow_events", "workflow_jobs", "research_runs", "core_state_history",
+    "reporting_reports", "ai_requests", "ai_tasks", "ops_journal", "audit_log",
+    "ops_idempotency", "core_researches",
+]
+
+
 class BaseCase(unittest.TestCase):
+    """ИД-43 (ред. 1.6.0): каждое испытание работает на своих данных.
+
+    База одна на процесс, документы глобальны: без очистки испытание переиспользовало
+    логические документы соседнего испытания, и результат зависел от порядка запуска
+    (проверка масштаба видела чужой корпус и не воспроизводила дефект).
+    """
+
     def setUp(self) -> None:
         ensure_seed()
+        self._marks = {}
+        for t in _CLEANUP_ORDER:
+            try:
+                row = db.one(f"SELECT COALESCE(MAX(rowid), 0) AS m FROM {t}")
+            except Exception:  # noqa: BLE001 — таблицы без rowid пропускаются
+                continue
+            self._marks[t] = (row or {}).get("m", 0)
+
+    def tearDown(self) -> None:
+        conn = db.connect()
+        conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            for t, mark in self._marks.items():
+                try:
+                    conn.execute(f"DELETE FROM {t} WHERE rowid > ?", (mark,))
+                except Exception:  # noqa: BLE001
+                    pass
+        finally:
+            conn.execute("PRAGMA foreign_keys = ON")
 
     # ---------------- фабрики
     def make_research(self, query: str = "тропосферная связь за горизонтом", **kw) -> str:

@@ -75,6 +75,7 @@ def collect(research_id: str) -> dict:
         "forecast": db.dec(db.one("SELECT * FROM forecast_runs WHERE research_id=? ORDER BY created_at DESC LIMIT 1", (research_id,)), "horizons", "scenarios", "assumptions", "intervals"),
         "trends": TR.latest(research_id),
         "evidence": _with_quote_translation(E.evidence_for(research_id)),
+        "evidence_window": E.evidence_window(research_id),
         "evidence_summary": E.summary(research_id),
         "claims": db.query("SELECT * FROM knowledge_claims WHERE research_id=?", (research_id,)),
         "coverage": SM.coverage_by_country(research_id),
@@ -110,6 +111,11 @@ def _with_quote_translation(items: list[dict]) -> list[dict]:
 
 def warnings(data: dict) -> list[str]:
     w = []
+    # ИД-41: отчёт ограничен окном доказательств — это должно быть сказано
+    ew = data.get("evidence_window") or {}
+    if ew.get("truncated"):
+        w.append(f"Доказательная база показана окном {ew['window']} из {ew['total']} записей: "
+                 "полная выгрузка — в CSV доказательств.")
     if data["quality"] is None or not (data["quality"].get("search") or {}).get("calibrated"):
         w.append("Калибровка методик не завершена: веса и пороги стартовые (ТЗ-03).")
     sim = sum(1 for d in data["documents"] if (d.get("identifiers") or {}).get("simulated"))

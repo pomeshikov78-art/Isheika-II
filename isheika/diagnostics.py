@@ -16,6 +16,8 @@
 """
 from __future__ import annotations
 
+import contextvars
+
 import os
 
 from . import journal
@@ -32,6 +34,22 @@ def _finding(code: str, severity: str, title: str, detail: str, count: int,
     return {"code": code, "severity": severity, "title": title, "detail": detail,
             "count": int(count), "evidence": evidence[:10], "recommendation": recommendation,
             "research_id": research_id}
+
+
+_WINDOWS: contextvars.ContextVar = contextvars.ContextVar("diag_windows", default=None)
+
+
+def _window(rows: list, limit: int) -> dict:
+    """ИД-41 (ред. 1.6.0): правило смотрит ограниченное окно записей.
+
+    Если окно заполнено целиком, вывод сделан по части данных — это должно
+    быть видно, а не выглядеть как полная проверка.
+    """
+    info = {"scanned": len(rows), "window": limit, "truncated": len(rows) >= limit}
+    bucket = _WINDOWS.get()
+    if bucket is not None:
+        bucket.append(info)
+    return info
 
 
 def _scope(research_id: str | None, column: str = "research_id") -> tuple[str, list]:
@@ -78,6 +96,7 @@ def rule_transitions(research_id=None) -> list[dict]:
     from .states import FSMS
     rows = db.query("""SELECT id, entity_kind, entity_id, from_state, to_state, created_at
                        FROM core_state_history ORDER BY created_at DESC LIMIT 3000""")
+    win = _window(rows, 3000)
     bad = []
     for r in rows:
         fsm = FSMS.get(r["entity_kind"])
@@ -147,6 +166,7 @@ def rule_relevance(research_id=None) -> list[dict]:
     rows = db.query("""SELECT id, research_id, document_id, relevance_score, relevance_class,
                               score_s, score_t, score_c, score_e, score_k, score_f, components
                        FROM search_results WHERE 1=1""" + sc + " ORDER BY created_at DESC LIMIT 4000", pr)
+    win = _window(rows, 4000)
     wrong_class, no_components = [], []
     for r in rows:
         score = r["relevance_score"]
@@ -444,6 +464,7 @@ def rule_methodology(research_id=None) -> list[dict]:
                          ("analytics_feasibility", "реализуемость")):
         rows = db.query(f"SELECT id, research_id, methodology_version FROM {table} WHERE 1=1" + sc
                         + " ORDER BY created_at DESC LIMIT 2000", pr)
+        win = _window(rows, 2000)
         for r in rows:
             if r["methodology_version"] and r["methodology_version"] not in known:
                 bad.append({"table": table, "kind": label, "id": r["id"],
@@ -480,6 +501,8 @@ def rule_fn(name: str):
 def run(*, research_id: str | None = None, to_journal: bool = False, actor: str = "system") -> dict:
     """Прогон всех правил. Отказ одного правила не отменяет остальные."""
     findings, broken = [], []
+    windows: list[dict] = []
+    token = _WINDOWS.set(windows)
     for code, title, name in RULES:
         try:
             findings.extend(rule_fn(name)(research_id) or [])
@@ -487,6 +510,7 @@ def run(*, research_id: str | None = None, to_journal: bool = False, actor: str 
             broken.append({"rule": code, "error": str(exc)[:200]})
             journal.error(exc, "analytics", f"diagnostics.{code}", source="server",
                           message=f"Правило проверки не выполнилось: {title}")
+    _WINDOWS.reset(token)
     findings.sort(key=lambda f: (SEVERITY_ORDER.get(f["severity"], 9), -f["count"], f["code"]))
     counts = {sev: sum(1 for f in findings if f["severity"] == sev)
               for sev in ("critical", "error", "warn", "info")}
@@ -497,6 +521,7 @@ def run(*, research_id: str | None = None, to_journal: bool = False, actor: str 
               "cases": sum(f["count"] for f in real),
               "informational": len(findings) - len(real),
               "ok": not real and not broken,
+              "windows": windows, "truncated": any(w["truncated"] for w in windows),
               "note": "Правила только читают данные; противоречие — это расхождение с ТЗ, а не мнение модели"}
     if to_journal:
         for f in findings:
