@@ -53,6 +53,8 @@ class Settings:
     max_parallel_fetch: int = 8
     # ИД-44: предел одновременных исследований (каждое — поток + до 8 потоков выборки)
     max_parallel_research: int = 4
+    # ИД-45: лишние запуски ждут в очереди, а не отклоняются
+    research_queue_limit: int = 16
     user_agent: str = "IsheikaNTR-AI/0.1 (open scientific and technical intelligence; contact: unset)"
     contact_email: str = ""                    # для polite pool Crossref / Unpaywall
     # --- лимиты исследования

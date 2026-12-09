@@ -451,12 +451,36 @@ def migrate_0009_integrity_scale(conn) -> dict:
     return {"columns_added": added, "documents_backfilled": filled, "indexes_created": 9}
 
 
+def migrate_0010_source_accounting(conn) -> dict:
+    """Учёт выдачи источника (ИД-47, ред. 1.6.1).
+
+    `found_count` показывал, сколько записей вернул источник, но не сколько
+    сохранено, сколько дублей и сколько отбраковано с причиной. Сбой потока
+    коннектора вообще оставлял задание в состоянии running без причины.
+    """
+    cols = _cols(conn, "search_jobs")
+    added = []
+    for col, typ in (("stored_count", "INTEGER"), ("duplicate_count", "INTEGER"),
+                     ("skipped_count", "INTEGER"), ("skip_reasons", "TEXT")):
+        if col not in cols:
+            conn.execute(f"ALTER TABLE search_jobs ADD COLUMN {col} {typ}")
+            added.append(col)
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_search_jobs_status ON search_jobs(research_id, status)")
+    # зависшие задания прошлых редакций:running без завершения и без ошибки
+    stale = conn.execute("""UPDATE search_jobs SET status='failed', error_code='E_INTERNAL',
+                            error_message='Задание не завершено: сбой обработчика источника (ред. < 1.6.1)',
+                            finished_at=COALESCE(finished_at, started_at)
+                            WHERE status='running' AND finished_at IS NULL""").rowcount
+    return {"columns_added": added, "indexes_created": 1, "stale_jobs_closed": max(0, stale)}
+
+
 MIGRATIONS = [("0002_tz_v11", migrate_0002), ("0003_observability", migrate_0003_observability),
               ("0004_ops", migrate_0004_ops), ("0005_boot_log", migrate_0005_boot_log),
               ("0006_journal", migrate_0006_journal),
               ("0007_translation", migrate_0007_translation),
               ("0008_idempotency", migrate_0008_idempotency),
-              ("0009_integrity_scale", migrate_0009_integrity_scale)]
+              ("0009_integrity_scale", migrate_0009_integrity_scale),
+              ("0010_source_accounting", migrate_0010_source_accounting)]
 
 
 def apply_all(conn) -> list[dict]:

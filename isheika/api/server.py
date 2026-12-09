@@ -206,7 +206,8 @@ def r_claims(req, m, body):
 @route("GET", r"/api/v1/evidence")
 def r_evidence(req, m, body):
     S.require(req.session, "analytics.read")
-    return {"items": S.evidence_list(req.qs.get("research_id", ""), req.qs.get("claim_id"))}
+    return S.evidence_page(req.qs.get("research_id", ""), req.qs.get("claim_id"),
+                           limit=qs_int(req, "limit", 500), offset=qs_int(req, "offset", 0))
 
 
 @route("POST", r"/api/v1/evidence")

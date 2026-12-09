@@ -31,9 +31,13 @@ SEVERITY_ORDER = {"critical": 0, "error": 1, "warn": 2, "info": 3}
 
 def _finding(code: str, severity: str, title: str, detail: str, count: int,
              evidence: list, recommendation: str, research_id: str | None = None) -> dict:
+    # ИД-46: примеров показывается не больше 10 — это должно быть видно,
+    # иначе список выглядит полным, а расхождение имеет больший масштаб.
     return {"code": code, "severity": severity, "title": title, "detail": detail,
-            "count": int(count), "evidence": evidence[:10], "recommendation": recommendation,
-            "research_id": research_id}
+            "count": int(count), "evidence": evidence[:10],
+            "examples_shown": len(evidence[:10]), "examples_total": len(evidence),
+            "examples_truncated": len(evidence) > 10,
+            "recommendation": recommendation, "research_id": research_id}
 
 
 _WINDOWS: contextvars.ContextVar = contextvars.ContextVar("diag_windows", default=None)

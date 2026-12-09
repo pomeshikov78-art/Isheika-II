@@ -92,6 +92,15 @@ def collect(research_id: str) -> dict:
 
 
 
+def _evidence_full(data: dict) -> list[dict]:
+    """ИД-46: табличные форматы выгружают все доказательства, а не окно просмотра."""
+    if "evidence_full" not in data:
+        rid = data["research"]["id"]
+        full = _with_quote_translation(E.evidence_all(rid))
+        data["evidence_full"] = full
+    return data["evidence_full"]
+
+
 def _with_quote_translation(items: list[dict]) -> list[dict]:
     """Русский перевод цитат доказательств (ред. 1.5.0): оригинал сохраняется рядом."""
     from .. import translation as TRANSL
@@ -114,8 +123,8 @@ def warnings(data: dict) -> list[str]:
     # ИД-41: отчёт ограничен окном доказательств — это должно быть сказано
     ew = data.get("evidence_window") or {}
     if ew.get("truncated"):
-        w.append(f"Доказательная база показана окном {ew['window']} из {ew['total']} записей: "
-                 "полная выгрузка — в CSV доказательств.")
+        w.append(f"Доказательная база в отчёте показана окном {ew['window']} из {ew['total']} записей: "
+                 "полный состав — в выгрузках CSV и XLSX (ИД-46).")
     if data["quality"] is None or not (data["quality"].get("search") or {}).get("calibrated"):
         w.append("Калибровка методик не завершена: веса и пороги стартовые (ТЗ-03).")
     sim = sum(1 for d in data["documents"] if (d.get("identifiers") or {}).get("simulated"))
@@ -337,7 +346,7 @@ def build_csv(data: dict, kind: str = "documents") -> str:
     if kind == "evidence":
         w.writerow(["claim_id", "document_id", "url", "locator", "quote_ru", "quote_original", "quote_mode",
                     "evidence_class", "status", "quality", "published_at", "accessed_at"])
-        for e in data["evidence"]:
+        for e in _evidence_full(data):
             w.writerow([e["claim_id"], e["document_id"], e["url"], e["locator"],
                         e.get("quote_ru") or e["quote"], e["quote"], e.get("quote_mode") or "",
                         e["evidence_class"], e["status"], e["quality"], e["published_at"], e["accessed_at"]])
@@ -399,7 +408,7 @@ def build_xlsx(data: dict, path: str) -> str:
         "Доказательства": [["Claim", "URL", "Фрагмент (рус.)", "Фрагмент (оригинал)", "Класс", "Статус", "Качество"]] +
                           [[e["claim_id"], e["url"], e.get("quote_ru") or e["quote"], e["quote"],
                             e["evidence_class"], e["status"], e["quality"]]
-                           for e in data["evidence"]],
+                           for e in _evidence_full(data)],
         "Покрытие": [["Страна", "ISO", "Документов", "Класс П", "Пробел"]] +
                     [[c["name_ru"], c["iso2"], c["documents"], c["class_P"], "да" if c["gap"] else "нет"] for c in data["coverage"]],
         "Предупреждения": [["Предупреждение"]] + [[w] for w in warnings(data)],

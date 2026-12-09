@@ -90,6 +90,41 @@ def create_search_jobs(research_id: str, connectors: list[dict], ex: Expansion, 
     return jobs
 
 
+def _journal_warn(action: str, message: str, research_id: str | None, detail: dict) -> None:
+    """ИД-47: причина отказа видна в журнале, а не только в ответе этапа."""
+    try:
+        from .. import journal
+        journal.record("warn", "connector", action, message=message, source="connector",
+                       outcome="fail", research_id=research_id, detail=detail)
+    except Exception:      # журнал не должен ронять выборку
+        pass
+
+
+def fail_source_job(job: dict, code: str, message: str, *,
+                    research_id: str | None = None, exc: Exception | None = None) -> None:
+    """Закрытие задания источника с причиной (ИД-47)."""
+    db.update("search_jobs", "id", job["id"],
+              {"status": "failed", "error_code": code, "error_message": message[:500],
+               "finished_at": iso_now()})
+    events.emit("search.source_failed", research_id=research_id or job.get("research_id"),
+                severity="error",
+                payload={"connector": job.get("connector_code"), "code": code, "message": message[:300]})
+    try:
+        from .. import journal
+        if exc is not None:
+            journal.error(exc, "connector", "search.source_crash", message=message[:300],
+                          source="connector", research_id=research_id or job.get("research_id"),
+                          error_code=code, entity_kind="search_job", entity_id=job["id"],
+                          detail={"connector": job.get("connector_code")})
+        else:
+            journal.record("warn", "connector", "search.source_failed", message=message[:300],
+                           source="connector", outcome="fail", error_code=code,
+                           research_id=research_id or job.get("research_id"),
+                           detail={"connector": job.get("connector_code"), "code": code})
+    except Exception:
+        pass
+
+
 def _store_document(research_id: str, doc: Document, dedup=None, *,
                     search_job_id: str | None = None, branch: str | None = None,
                     expression: str | None = None) -> str:
@@ -142,29 +177,51 @@ def run_search_job(job: dict, research_id: str, q: ParsedQuery, ex: Expansion,
         db.update("search_jobs", "id", job["id"],
                   {"status": "failed", "error_code": e.error.code, "error_message": e.error.message,
                    "finished_at": iso_now()})
+        _journal_warn("search.source_failed", f'{meta["code"]}: {e.error.message}', research_id,
+                      {"connector": meta["code"], "code": e.error.code, "job_id": job["id"]})
         mark_source_status(meta["source_code"], "UNAVAILABLE")
         events.emit("search.source_failed", research_id=research_id, severity="warning",
                     payload={"connector": meta["code"], **e.error.to_dict()})
         return {"connector": meta["code"], "found": 0, "status": "failed", "reason": e.error.message}
 
-    stored, dups = 0, 0
+    stored, dups, skipped = 0, 0, 0
+    reasons: list[dict] = []
     for d in docs:
-        res = _store_document(research_id, d, dedup, search_job_id=job["id"],
-                              branch=job.get("branch"), expression=job.get("expression"))
+        # ИД-47: разбор одной кривой записи не должен ронять весь источник,
+        # но и молча терять материал нельзя — причина сохраняется и журналируется.
+        try:
+            res = _store_document(research_id, d, dedup, search_job_id=job["id"],
+                                  branch=job.get("branch"), expression=job.get("expression"))
+        except Exception as e:  # noqa: BLE001
+            skipped += 1
+            reason = {"title": (getattr(d, "title", "") or "")[:120],
+                      "url": (getattr(d, "url", "") or "")[:200],
+                      "code": getattr(getattr(e, "error", None), "code", "E_INTERNAL"),
+                      "reason": str(e)[:200]}
+            if len(reasons) < 5:
+                reasons.append(reason)
+            _journal_warn("search.record_skipped",
+                          f'{meta["code"]}: запись источника отбракована — {reason["reason"]}',
+                          research_id, {"connector": meta["code"], "job_id": job["id"], **reason})
+            continue
         if res.startswith("duplicate:"):
             dups += 1
         else:
             stored += 1
     db.update("search_jobs", "id", job["id"],
-              {"status": "completed", "found_count": len(docs), "finished_at": iso_now()})
+              {"status": "completed", "found_count": len(docs), "finished_at": iso_now(),
+               "stored_count": stored, "duplicate_count": dups,
+               "skipped_count": skipped, "skip_reasons": reasons})
     mark_source_status(meta["source_code"], "CONNECTED", 200)
     db.execute("UPDATE registry_sources SET last_success_at=? WHERE code=?", (iso_now(), meta["source_code"]))
     db.execute("UPDATE registry_connectors SET health_status='active', last_checked_at=?, last_error=NULL WHERE code=?",
                (iso_now(), meta["code"]))
     events.emit("search.source_finished", research_id=research_id,
-                payload={"connector": meta["code"], "found": len(docs), "stored": stored, "duplicates": dups})
+                payload={"connector": meta["code"], "found": len(docs), "stored": stored,
+                         "duplicates": dups, "skipped": skipped})
     return {"connector": meta["code"], "found": len(docs), "stored": stored,
-            "duplicates": dups, "status": "completed"}
+            "duplicates": dups, "skipped": skipped, "skip_reasons": reasons,
+            "status": "completed"}
 
 
 def run_all(research_id: str, jobs: list[dict], q: ParsedQuery, ex: Expansion, profile: dict,
@@ -182,14 +239,19 @@ def run_all(research_id: str, jobs: list[dict], q: ParsedQuery, ex: Expansion, p
             try:
                 results.append(fut.result())
             except Exception as e:  # noqa: BLE001
+                # ИД-47: раньше задание оставалось в состоянии running навсегда,
+                # причина не попадала ни в БД, ни в журнал — источник «зависал».
+                fail_source_job(j, "E_INTERNAL", str(e)[:500], research_id=research_id, exc=e)
                 results.append({"connector": j["connector_code"], "found": 0, "status": "failed",
-                                "reason": str(e)[:200]})
+                                "code": "E_INTERNAL", "reason": str(e)[:200]})
             done += 1
             if progress_cb:
                 progress_cb(done, len(jobs), f"Обработано источников: {done}/{len(jobs)}")
     total_found = sum(r.get("found", 0) for r in results)
     ok = sum(1 for r in results if r["status"] == "completed")
     return {"sources_planned": len(jobs), "sources_ok": ok, "documents_found": total_found,
+            "records_skipped": sum(r.get("skipped", 0) for r in results),
+            "sources_failed": sum(1 for r in results if r["status"] == "failed"),
             "per_source": results,
             "_state": "completed" if ok == len(jobs) and ok else ("partial" if ok else "failed")}
 

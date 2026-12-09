@@ -147,6 +147,14 @@ def main() -> int:
         check("passport", "GET", f"/api/v1/technologies/{rid}/passport", right="analytics.read")
         check("claims", "GET", f"/api/v1/claims?research_id={rid}")
         check("evidence", "GET", f"/api/v1/evidence?research_id={rid}")
+        # ИД-46: постраничная выгрузка доказательств и признак усечения
+        check("evidence?limit&offset", "GET", f"/api/v1/evidence?research_id={rid}&limit=2&offset=0")
+        ev_page = c.call("GET", f"/api/v1/evidence?research_id={rid}&limit=2&offset=0")[2]
+        if isinstance(ev_page, dict):
+            check("evidence: страница сообщает total", "GET",
+                  f"/api/v1/evidence?research_id={rid}&limit=2&offset=0",
+                  expect=200 if {"items", "total", "truncated"} <= set(ev_page) else 500)
+        check("evidence?limit=abc → 422", "GET", f"/api/v1/evidence?research_id={rid}&limit=abc", expect=422)
         check("forecasts", "GET", f"/api/v1/forecasts/{rid}", right="analytics.read")
         check("ai-tasks", "GET", f"/api/v1/ai-tasks?research_id={rid}", right="ai.read")
         check("reports", "GET", f"/api/v1/reports?research_id={rid}")

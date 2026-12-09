@@ -15,7 +15,8 @@ HRD-04 — «систематика» не переводится как «си�
 HRD-05 — диагностика сообщает окно просмотра и признак усечения.
 HRD-06 — выборка доказательств сообщает, что она ограничена окном.
 HRD-07 — повреждённый отпечаток отмечается предупреждением, а не молчит.
-HRD-08 — предел одновременных исследований соблюдается, реестр чистится.
+HRD-08 — предел одновременных исследований соблюдается, реестр чистится
+         (ред. 1.6.1: при заполненной очереди — отказ, иначе ожидание, ИД-45).
 HRD-09 — испытание не наследует данные соседнего испытания (ИД-43).
 """
 from __future__ import annotations
@@ -107,12 +108,16 @@ class ConcurrencyTests(BaseCase):
         holder = threading.Thread(target=stop.wait, daemon=True)
         holder.start()
         old_limit = SETTINGS.max_parallel_research
+        old_queue = SETTINGS.research_queue_limit
         try:
             SETTINGS.max_parallel_research = 1
+            old_queue = SETTINGS.research_queue_limit
+            SETTINGS.research_queue_limit = 0
             ENG._RUNNING["res-fake-holder"] = holder
             with self.assertRaises(CoreError) as ctx:
                 ENG.start(rid)
             self.assertEqual(ctx.exception.error.code, "E_QUOTA")
+            SETTINGS.research_queue_limit = old_queue
             # завершённый поток убирается из реестра и не занимает место
             stop.set()
             holder.join(timeout=5)
@@ -123,6 +128,7 @@ class ConcurrencyTests(BaseCase):
             self.assertNotIn("res-fake-holder", ENG._RUNNING)
         finally:
             SETTINGS.max_parallel_research = old_limit
+            SETTINGS.research_queue_limit = old_queue
             stop.set()
             ENG._RUNNING.pop("res-fake-holder", None)
             ENG.cancel(rid)

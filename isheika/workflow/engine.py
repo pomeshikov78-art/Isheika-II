@@ -35,6 +35,8 @@ STAGES: list[tuple[str, str, list[str]]] = [
 HANDLERS: dict[str, Callable[[dict, dict], dict]] = {}
 _RUNNING: dict[str, threading.Thread] = {}
 _CANCEL: dict[str, threading.Event] = {}
+# ИД-45: очередь ожидания освобождения места (research_id, resume, correlation_id)
+_QUEUE: list[tuple[str, bool, str | None]] = []
 _LOCK = threading.RLock()
 
 
@@ -119,6 +121,7 @@ def progress(job_id: str, processed: int, total: int, message: str = "") -> None
 
 def cancel(research_id: str) -> None:
     with _LOCK:
+        _QUEUE[:] = [item for item in _QUEUE if item[0] != research_id]
         ev = _CANCEL.get(research_id)
         if ev:
             ev.set()
@@ -127,6 +130,7 @@ def cancel(research_id: str) -> None:
                       (research_id,)):
         set_job_state(j["id"], "cancelled", reason="Отмена исследования")
     events.emit("research.state_changed", research_id=research_id, payload={"to": "cancelled"})
+    _pump()
 
 
 def is_cancelled(research_id: str) -> bool:
@@ -134,30 +138,23 @@ def is_cancelled(research_id: str) -> bool:
     return bool(ev and ev.is_set())
 
 
-def start(research_id: str, *, resume: bool = False) -> dict:
-    """Запуск (или продолжение) исследования в фоновом потоке."""
+def queue_state() -> dict:
+    """ИД-45: состояние очереди исследований (видно в API и журнале)."""
     with _LOCK:
-        # ИД-44: реестр потоков чистится от завершённых и ограничен по размеру:
-        # без предела десятки одновременных исследований исчерпывали потоки ОС.
-        for rid_done in [r for r, th in _RUNNING.items() if not th.is_alive()]:
-            _RUNNING.pop(rid_done, None)
-            _CANCEL.pop(rid_done, None)
-        if research_id in _RUNNING and _RUNNING[research_id].is_alive():
-            return {"status": "already_running", "research_id": research_id}
-        limit = max(1, int(SETTINGS.max_parallel_research))
-        if len(_RUNNING) >= limit:
-            raise CoreError("E_QUOTA",
-                            f"Одновременно выполняется {len(_RUNNING)} исследований (предел {limit}). "
-                            "Дождитесь завершения или отмените одно из них.")
-        _CANCEL[research_id] = threading.Event()
+        return {"running": len(_RUNNING), "limit": max(1, int(SETTINGS.max_parallel_research)),
+                "queued": [rid for rid, _, _ in _QUEUE],
+                "queue_limit": max(0, int(SETTINGS.research_queue_limit))}
+
+
+def _launch(research_id: str, *, resume: bool, cid: str | None) -> dict:
+    """Непосредственный запуск потока — место уже свободно."""
+    _CANCEL[research_id] = threading.Event()
     create_workflow(research_id)
     if resume:
         for j in db.query("SELECT id FROM workflow_jobs WHERE research_id=? AND status IN ('failed','partial','retry_wait')",
                           (research_id,)):
             set_job_state(j["id"], "queued", reason="Повторный запуск после сбоя")
     set_research_state(research_id, "queued", reason="Принято в очередь")
-    # фоновый поток наследует трассировку запроса, инициировавшего запуск (P6)
-    cid = telemetry.correlation_id() or new_id("run-")
     t = threading.Thread(target=_run, args=(research_id, cid), name=f"research-{research_id[:8]}", daemon=True)
     with _LOCK:
         _RUNNING[research_id] = t
@@ -166,9 +163,64 @@ def start(research_id: str, *, resume: bool = False) -> dict:
     return {"status": "accepted", "research_id": research_id}
 
 
+def _pump() -> None:
+    """ИД-45: освободилось место — берём следующего из очереди."""
+    with _LOCK:
+        limit = max(1, int(SETTINGS.max_parallel_research))
+        while _QUEUE and len(_RUNNING) < limit:
+            rid, resume, cid = _QUEUE.pop(0)
+            row = db.one("SELECT status FROM core_researches WHERE id=?", (rid,))
+            if row is None or row["status"] == "cancelled":
+                continue
+            if rid in _RUNNING and _RUNNING[rid].is_alive():
+                continue
+            _launch(rid, resume=resume, cid=cid)
+            events.emit("research.dequeued", research_id=rid,
+                        payload={"running": len(_RUNNING), "left_in_queue": len(_QUEUE)})
+
+
+def start(research_id: str, *, resume: bool = False) -> dict:
+    """Запуск (или продолжение) исследования; при занятости — ожидание в очереди."""
+    cid = telemetry.correlation_id() or new_id("run-")
+    with _LOCK:
+        # ИД-44: реестр потоков чистится от завершённых и ограничен по размеру:
+        # без предела десятки одновременных исследований исчерпывали потоки ОС.
+        for rid_done in [r for r, th in _RUNNING.items() if not th.is_alive()]:
+            _RUNNING.pop(rid_done, None)
+            _CANCEL.pop(rid_done, None)
+        if research_id in _RUNNING and _RUNNING[research_id].is_alive():
+            return {"status": "already_running", "research_id": research_id}
+        for n, (rid, _, _) in enumerate(_QUEUE, start=1):
+            if rid == research_id:
+                return {"status": "queued", "research_id": research_id, "position": n}
+        limit = max(1, int(SETTINGS.max_parallel_research))
+        if len(_RUNNING) >= limit:
+            # ИД-45: раньше запуск отклонялся (E_QUOTA) и работу приходилось
+            # повторять вручную. Теперь исследование ждёт освобождения места.
+            q_limit = max(0, int(SETTINGS.research_queue_limit))
+            if len(_QUEUE) >= q_limit:
+                raise CoreError("E_QUOTA",
+                                f"Выполняется {len(_RUNNING)} исследований (предел {limit}) "
+                                f"и очередь заполнена ({len(_QUEUE)}/{q_limit}). "
+                                "Дождитесь завершения или отмените одно из них.")
+            _QUEUE.append((research_id, resume, cid))
+            position = len(_QUEUE)
+            set_research_state(research_id, "queued", reason="Ожидание свободного места")
+            events.emit("research.queued", research_id=research_id,
+                        payload={"position": position, "running": len(_RUNNING), "limit": limit})
+            return {"status": "queued", "research_id": research_id, "position": position,
+                    "running": len(_RUNNING), "limit": limit}
+        return _launch(research_id, resume=resume, cid=cid)
+
+
 def _run(research_id: str, correlation_id: str | None = None) -> None:
     with telemetry.scope(correlation=correlation_id or new_id("run-")):
-        _run_stages(research_id)
+        try:
+            _run_stages(research_id)
+        finally:
+            with _LOCK:
+                _RUNNING.pop(research_id, None)
+            _pump()
 
 
 def _run_stages(research_id: str) -> None:
@@ -269,10 +321,6 @@ def _run_stages(research_id: str) -> None:
                           entity_kind="research", entity_id=research_id)
         except Exception:
             pass
-    finally:
-        with _LOCK:
-            _RUNNING.pop(research_id, None)
-
 
 
 # Поля, которые меняются от запуска к запуску сами по себе (время, счётчики
@@ -340,6 +388,10 @@ def _summary(result: dict) -> dict:
 
 def status(research_id: str) -> dict:
     jobs = db.query("SELECT * FROM workflow_jobs WHERE research_id=? ORDER BY created_at", (research_id,))
+    with _LOCK:
+        position = next((n for n, (rid, _, _) in enumerate(_QUEUE, start=1) if rid == research_id), None)
+        queued_total = len(_QUEUE)
     return {"research_id": research_id,
             "jobs": [db.dec(j, "depends_on", "result") for j in jobs],
-            "running": research_id in _RUNNING and _RUNNING[research_id].is_alive()}
+            "running": research_id in _RUNNING and _RUNNING[research_id].is_alive(),
+            "queue_position": position, "queue_total": queued_total}

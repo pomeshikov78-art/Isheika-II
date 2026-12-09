@@ -379,11 +379,28 @@ EVIDENCE_WINDOW = 500
 
 
 def evidence_for(research_id: str, claim_id: str | None = None, *,
-                 limit: int = EVIDENCE_WINDOW) -> list[dict]:
+                 limit: int = EVIDENCE_WINDOW, offset: int = 0) -> list[dict]:
     if claim_id:
         return db.query("SELECT * FROM evidence_items WHERE claim_id=? ORDER BY quality DESC", (claim_id,))
-    return db.query("SELECT * FROM evidence_items WHERE research_id=? ORDER BY quality DESC LIMIT ?",
-                    (research_id, int(limit)))
+    return db.query("SELECT * FROM evidence_items WHERE research_id=? "
+                    "ORDER BY quality DESC, rowid DESC LIMIT ? OFFSET ?",
+                    (research_id, int(limit), max(0, int(offset))))
+
+
+def evidence_all(research_id: str, page: int = EVIDENCE_WINDOW) -> list[dict]:
+    """ИД-46: полная выгрузка страницами — окно просмотра не теряет данные.
+
+    Отчёт обещает «полная выгрузка в CSV», поэтому CSV обязан содержать все
+    доказательства, а не первые 500 (ред. 1.6.0 показывала окно и в CSV).
+    """
+    out: list[dict] = []
+    offset = 0
+    while True:
+        chunk = evidence_for(research_id, limit=page, offset=offset)
+        out.extend(chunk)
+        if len(chunk) < page:
+            return out
+        offset += page
 
 
 def evidence_window(research_id: str, limit: int = EVIDENCE_WINDOW) -> dict:

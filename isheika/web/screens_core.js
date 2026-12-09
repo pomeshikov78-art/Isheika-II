@@ -173,6 +173,7 @@ window.Screens = window.Screens || {};
              ${App.can('research.run') ? `<button class="btn sm primary" id="btn-run">▶ Запустить</button>
              <button class="btn sm" id="btn-resume">⟳ Продолжить</button>
              <button class="btn sm danger" id="btn-cancel">■ Отменить</button>` : ''}`)}
+        ${st.queue_position ? `<div class="alert warn">Исследование ожидает свободного места: позиция ${esc(String(st.queue_position))} в очереди (всего ждут ${esc(String(st.queue_total || 0))}). Запуск произойдёт автоматически.</div>` : ''}
         ${App.card('Этапы информационно-вычислительного процесса', '<div id="rs-jobs"></div>')}
         ${App.card('Задания поиска по источникам', '<div id="rs-search"></div>')}`;
       const jobsTable = () => App.table('rs-jobs', {
@@ -189,7 +190,12 @@ window.Screens = window.Screens || {};
         rows: st.search_jobs || [], size: 15, export: 'search_jobs',
         cols: [{k: 'connector_code', t: 'Коннектор'}, {k: 'source_code', t: 'Источник'},
           {k: 'branch', t: 'Ветвь'}, {k: 'status', t: 'Статус', r: j => App.statusTag(j.status)},
-          {k: 'found_count', t: 'Найдено', cls: 'num'}, {k: 'attempts', t: 'Попыток', cls: 'num'},
+          {k: 'found_count', t: 'Найдено', cls: 'num'},
+          {k: 'stored_count', t: 'Сохранено', cls: 'num', r: j => j.stored_count ?? '—'},
+          {k: 'duplicate_count', t: 'Дублей', cls: 'num', r: j => j.duplicate_count ?? '—'},
+          {k: 'skipped_count', t: 'Отбраковано', cls: 'num',
+           r: j => j.skipped_count ? App.tag(String(j.skipped_count), 'warn') : (j.skipped_count ?? '—')},
+          {k: 'attempts', t: 'Попыток', cls: 'num'},
           {k: 'error_code', t: 'Ошибка', r: j => j.error_code ? App.tag(j.error_code, 'err') : '—'},
           {k: 'error_message', t: 'Причина', r: j => esc(App.short(j.error_message || '—', 70))}],
         empty: 'Задания поиска ещё не созданы',

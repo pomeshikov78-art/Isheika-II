@@ -658,8 +658,19 @@ def claims(rid: str, ctype: str | None = None, status: str | None = None) -> lis
     return db.query(sql + " ORDER BY created_at LIMIT 500", params)
 
 
-def evidence_list(rid: str, claim_id: str | None = None) -> list[dict]:
-    return E.evidence_for(rid, claim_id)
+def evidence_list(rid: str, claim_id: str | None = None, *,
+                  limit: int = E.EVIDENCE_WINDOW, offset: int = 0) -> list[dict]:
+    return E.evidence_for(rid, claim_id, limit=limit, offset=offset)
+
+
+def evidence_page(rid: str, claim_id: str | None = None, *,
+                  limit: int = E.EVIDENCE_WINDOW, offset: int = 0) -> dict:
+    """ИД-46: страница доказательств с общим числом — «показать всё» достижимо."""
+    items = E.evidence_for(rid, claim_id, limit=limit, offset=offset)
+    total = (db.count("evidence_items", "claim_id=?", (claim_id,)) if claim_id
+             else db.count("evidence_items", "research_id=?", (rid,)))
+    return {"items": items, "total": total, "limit": int(limit), "offset": int(offset),
+            "truncated": int(offset) + len(items) < total}
 
 
 def add_evidence(rid: str, body: dict, *, actor: str = "system") -> dict:
@@ -1115,7 +1126,11 @@ def dashboard() -> dict:
 def update_settings(body: dict, *, actor: str = "system") -> dict:
     allowed = {"allow_paid_ai", "allow_external_ai", "network_enabled", "respect_robots",
                "ai_mode", "contact_email", "max_docs_per_source", "max_parallel_fetch",
-               "privacy_class_max", "http_timeout"}
+               "privacy_class_max", "http_timeout",
+               # ИД-45: предел параллельности и длина очереди настраиваются админом
+               "max_parallel_research", "research_queue_limit"}
+    bounds = {"max_parallel_research": (1, 16), "research_queue_limit": (0, 64),
+              "max_parallel_fetch": (1, 32), "max_docs_per_source": (1, 500)}
     changed = {}
     for k, v in body.items():
         if k not in allowed:
@@ -1124,7 +1139,13 @@ def update_settings(body: dict, *, actor: str = "system") -> dict:
         if isinstance(cur, bool):
             v = bool(v)
         elif isinstance(cur, int):
-            v = int(v)
+            try:
+                v = int(v)
+            except (TypeError, ValueError):
+                raise CoreError("E_VALIDATION", f"Параметр {k} должен быть целым числом")
+            lo, hi = bounds.get(k, (None, None))
+            if lo is not None and not lo <= v <= hi:
+                raise CoreError("E_VALIDATION", f"Параметр {k} вне допустимого диапазона {lo}…{hi}")
         elif isinstance(cur, float):
             v = float(v)
         setattr(SETTINGS, k, v)

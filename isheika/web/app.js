@@ -477,8 +477,13 @@ const App = (() => {
   }
   async function runResearch(resume) {
     try {
-      await post(`/api/v1/researches/${S.researchId}/${resume ? 'start' : 'start'}`, {resume: !!resume}, S.researchId + ':' + (resume ? 'resume' : 'run') + ':' + Date.now());
-      toast(resume ? 'Продолжение с незавершённых этапов' : 'Исследование запущено. Следите за этапами в мониторинге.', 'ok');
+      const r = await post(`/api/v1/researches/${S.researchId}/${resume ? 'start' : 'start'}`, {resume: !!resume}, S.researchId + ':' + (resume ? 'resume' : 'run') + ':' + Date.now());
+      // ИД-45: при занятых местах исследование ждёт и стартует само
+      if (r && r.status === 'queued') {
+        toast(`Все места заняты (${esc(String(r.running))}/${esc(String(r.limit))}). Исследование в очереди, позиция ${esc(String(r.position))} — запустится само.`, 'warn');
+      } else {
+        toast(resume ? 'Продолжение с незавершённых этапов' : 'Исследование запущено. Следите за этапами в мониторинге.', 'ok');
+      }
       go('monitor', {rid: S.researchId});
     } catch (e) { toast('Запуск: ' + esc(e.message) + ' (' + esc(e.code) + ')', 'error'); }
   }

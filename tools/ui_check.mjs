@@ -132,7 +132,16 @@ console.log(report.join('\n'));
 
 // Дополнительные проверки интерактива
 const extra = [];
-const t = (name, fn) => { try { const r = fn(); extra.push([!!r, name, r === true ? '' : String(r).slice(0, 90)]); } catch (e) { extra.push([false, name, e.message]); } };
+// ИД-48 (ред. 1.6.1): раньше результатом проверки считалось любое приведённое
+// к истине значение, поэтому проверка, вернувшая строку с диагнозом, попадала
+// в отчёт как «OK». Успех — только явное true.
+const t = (name, fn) => {
+  try {
+    const r = fn();
+    const ok = r === true;
+    extra.push([ok, name, ok ? '' : String(r === undefined ? 'проверка ничего не вернула' : r).slice(0, 90)]);
+  } catch (e) { extra.push([false, name, e.message]); }
+};
 App.go('sources', {});
 await sleep(1200);
 t('таблица источников отрисована', () => window.document.querySelectorAll('#src-tbl tbody tr').length > 0);
@@ -405,6 +414,38 @@ t('предпросмотр: нераскрытое сокращение пре�
   /не раскрыто/.test(abbrHtml) ? true : 'предупреждения о сокращении нет');
 t('предпросмотр: отсутствие EN-ветви объяснено', () =>
   /англоязычная ветвь не построена/.test(abbrHtml) ? true : 'пояснения об EN-ветви нет');
+// ── ред. 1.6.1: очередь исследований (ИД-45) и учёт выдачи источника (ИД-47)
+const ridForChecks = App.S.researchId;
+if (ridForChecks) {
+  App.go('research', {id: ridForChecks});
+  await sleep(2200);
+  t('источники: показаны сохранено/дублей/отбраковано', () => {
+    const el = window.document.getElementById('rs-search');
+    const html = el ? el.innerHTML : '';
+    const need = ['Сохранено', 'Дублей', 'Отбраковано'];
+    const miss = need.filter(x => !html.includes(x));
+    return miss.length === 0 ? true : 'нет колонок: ' + miss.join(', ');
+  });
+}
+const origFetch = window.fetch;
+window.fetch = async (url, opts) => {
+  if (String(url).includes('/start')) {
+    return {ok: true, status: 200, headers: {get: () => 'application/json'},
+            json: async () => ({status: 'queued', position: 2, running: 4, limit: 4}),
+            text: async () => JSON.stringify({status: 'queued', position: 2, running: 4, limit: 4})};
+  }
+  return origFetch(url, opts);
+};
+try {
+  await App.runResearch(false);
+  await sleep(400);
+  t('очередь: занятое место объясняется, а не «запущено»', () => {
+    const box = window.document.getElementById('toasts');
+    const txt = box ? box.textContent : '';
+    return /в очереди/.test(txt) && /позиция 2/.test(txt) ? true : 'сообщение очереди не показано: ' + txt.slice(0, 60);
+  });
+} finally { window.fetch = origFetch; }
+
 console.log(extra.map(([ok, n, note]) => `${ok ? 'OK  ' : 'FAIL'} ${n.padEnd(40)} ${note}`).join('\n'));
 
 const total = routes.length + extra.length;
