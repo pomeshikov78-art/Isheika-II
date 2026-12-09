@@ -474,13 +474,29 @@ def migrate_0010_source_accounting(conn) -> dict:
     return {"columns_added": added, "indexes_created": 1, "stale_jobs_closed": max(0, stale)}
 
 
+def migrate_0011_durable_queue(conn) -> dict:
+    """Очередь исследований переживает перезапуск (ИД-49, ред. 1.6.2).
+
+    Очередь жила в памяти процесса: после перезапуска ожидающие исследования
+    оставались в состоянии queued, но никто их не запускал.
+    """
+    conn.execute("""CREATE TABLE IF NOT EXISTS research_queue (
+        research_id TEXT PRIMARY KEY,
+        resume INTEGER NOT NULL DEFAULT 0,
+        correlation_id TEXT,
+        created_at TEXT NOT NULL)""")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_research_queue_at ON research_queue(created_at)")
+    return {"tables_created": ["research_queue"], "indexes_created": 1}
+
+
 MIGRATIONS = [("0002_tz_v11", migrate_0002), ("0003_observability", migrate_0003_observability),
               ("0004_ops", migrate_0004_ops), ("0005_boot_log", migrate_0005_boot_log),
               ("0006_journal", migrate_0006_journal),
               ("0007_translation", migrate_0007_translation),
               ("0008_idempotency", migrate_0008_idempotency),
               ("0009_integrity_scale", migrate_0009_integrity_scale),
-              ("0010_source_accounting", migrate_0010_source_accounting)]
+              ("0010_source_accounting", migrate_0010_source_accounting),
+              ("0011_durable_queue", migrate_0011_durable_queue)]
 
 
 def apply_all(conn) -> list[dict]:

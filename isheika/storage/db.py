@@ -128,9 +128,30 @@ def dec(row: dict | None, *fields: str) -> dict | None:
         if f in out and isinstance(out[f], str):
             try:
                 out[f] = json.loads(out[f])
-            except Exception:
-                pass
+            except Exception as exc:      # noqa: BLE001
+                # ИД-51: повреждённый JSON молча оставался строкой, и расчёт
+                # шёл по неверному типу. Причина отмечается один раз на значение.
+                _report_bad_json(f, out[f], exc)
     return out
+
+
+_BAD_JSON_SEEN: set[tuple[str, str]] = set()
+
+
+def _report_bad_json(field_name: str, raw: str, exc: Exception) -> None:
+    key = (field_name, raw[:120])
+    if key in _BAD_JSON_SEEN:
+        return
+    _BAD_JSON_SEEN.add(key)
+    try:
+        from .. import journal
+        journal.record("warn", "system", "storage.bad_json",
+                       message=f"Повреждённый JSON в поле {field_name}: значение оставлено строкой",
+                       source="storage", outcome="fail",
+                       detail={"field": field_name, "value": raw[:200],
+                               "reason": f"{type(exc).__name__}: {exc}"[:200]})
+    except Exception:
+        pass
 
 
 def count(table: str, where: str = "1=1", params: Iterable[Any] = ()) -> int:

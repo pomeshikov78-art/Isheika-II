@@ -21,6 +21,14 @@ SRC-03 — миграция 0010 закрывает зависшие задан�
 SRC-04 — сбой в потоке run_all закрывает задание (проверка места вызова).
 CHK-01 — проверка интерфейса считает успехом только явное true (ИД-48).
 QUE-05 — предел параллельности настраивается админом и проверяет границы.
+QUE-06 — очередь хранится в БД и переживает «перезапуск» (ИД-49, ред. 1.6.2).
+QUE-07 — восстановление запускает ожидающих и убирает отменённых.
+PAG-04 — все основания находки диагностики доступны страницами (ИД-50).
+PAG-05 — неизвестное правило проверки отклоняется.
+SIL-01 — повреждённый файл настроек не меняет политику молча (ИД-51).
+SIL-02 — повреждённый JSON в поле отмечается предупреждением.
+SIL-03 — потерянное событие ленты и непроведённый аудит видны в журнале.
+QUE-08 — исследование, прерванное перезапуском, помечается и может быть продолжено.
 """
 from __future__ import annotations
 
@@ -346,3 +354,171 @@ class SettingsTests(BaseCase):
                 self.assertEqual(ctx.exception.error.code, "E_VALIDATION")
         finally:
             SETTINGS.max_parallel_research, SETTINGS.research_queue_limit = old
+
+
+class DurableQueueTests(BaseCase):
+    def test_QUE_06_queue_survives_process_restart(self):
+        """ИД-49: очередь жила в памяти — после перезапуска никто не стартовал."""
+        rid = self.make_research("очередь после перезапуска")
+        with _Slots(self, running=1) as slots:
+            slots.occupy(1)
+            self.assertEqual(ENG.start(rid)["status"], "queued")
+            self.assertIsNotNone(db.one("SELECT * FROM research_queue WHERE research_id=?", (rid,)))
+            # имитация перезапуска: память процесса пуста, БД сохранена
+            ENG._QUEUE.clear()
+            ENG._RUNNING.clear()
+            self.assertEqual(ENG.queue_state()["queued"], [rid])
+            self.assertEqual(ENG.status(rid)["queue_position"], 1)
+
+    def test_QUE_07_restore_starts_waiting_and_drops_cancelled(self):
+        rid = self.make_research("восстановление очереди")
+        gone = self.make_research("отменённый в очереди")
+        started = []
+        original = ENG._run_stages
+
+        def stub(research_id, *a, **k):
+            started.append(research_id)
+
+        ENG._run_stages = stub
+        old_par = SETTINGS.max_parallel_research
+        try:
+            with _Slots(self, running=1) as slots:
+                slots.occupy(1)
+                ENG.start(rid)
+                ENG.start(gone)
+                ENG.cancel(gone)
+                self.assertIsNone(db.one("SELECT * FROM research_queue WHERE research_id=?", (gone,)))
+                slots.release()
+                ENG._QUEUE.clear()
+                ENG._RUNNING.clear()
+                SETTINGS.max_parallel_research = 2
+                info = ENG.restore_queue()
+                self.assertEqual(info["restored"], 1)
+                deadline = time.time() + 5
+                while not started and time.time() < deadline:
+                    time.sleep(0.05)
+                self.assertIn(rid, started, "ожидающее исследование не стартовало после восстановления")
+                self.assertEqual(ENG._queue_rows(), [])
+        finally:
+            ENG._run_stages = original
+            SETTINGS.max_parallel_research = old_par
+            ENG.cancel(rid)
+            ENG._RUNNING.pop(rid, None)
+
+
+class DiagnosticsExamplesTests(BaseCase):
+    def _bad_transitions(self, n: int) -> str:
+        rid = self.make_research("основания находки")
+        for i in range(n):
+            db.insert("core_state_history", {
+                "id": f"sth-ex-{i}-{time.time_ns()}", "entity_kind": "research", "entity_id": rid,
+                "from_state": "completed", "to_state": "draft", "reason": "проверка оснований",
+                "actor": "test", "created_at": iso_now()})
+        return rid
+
+    def test_PAG_04_all_examples_are_reachable_by_pages(self):
+        rid = self._bad_transitions(23)
+        first = DG.examples("DIA-02", rid, limit=10, offset=0)
+        self.assertEqual(first["total"], 23)
+        self.assertEqual(len(first["items"]), 10)
+        self.assertTrue(first["truncated"])
+        rest = DG.examples("DIA-02", rid, limit=10, offset=20)
+        self.assertEqual(len(rest["items"]), 3)
+        self.assertFalse(rest["truncated"])
+        seen = []
+        offset = 0
+        while True:
+            page = DG.examples("DIA-02", rid, limit=7, offset=offset)
+            seen.extend(page["items"])
+            if not page["truncated"]:
+                break
+            offset += 7
+        self.assertEqual(len(seen), 23, "часть оснований недоступна")
+        # обычный прогон по-прежнему показывает окно и объявляет его
+        run = DG.run(research_id=rid)
+        f = next(x for x in run["findings"] if x["code"] == "DIA-02")
+        self.assertEqual(f["examples_shown"], 10)
+        self.assertEqual(f["examples_total"], 23)
+
+    def test_PAG_05_unknown_rule_rejected(self):
+        with self.assertRaises(CoreError) as ctx:
+            DG.examples("DIA-999")
+        self.assertEqual(ctx.exception.error.code, "E_VALIDATION")
+        page = S.diagnostics_examples("DIA-02", None, limit=5, offset=0)
+        self.assertIn("total", page)
+
+
+class SilentFailureTests(BaseCase):
+    def test_SIL_01_broken_config_is_reported_and_kept(self):
+        """ИД-51: повреждённый config.json молча подменял политику значениями по умолчанию."""
+        import os
+        import tempfile
+
+        from isheika import config as CFG
+        folder = tempfile.mkdtemp()
+        cfg = os.path.join(folder, "config.json")
+        with open(cfg, "w", encoding="utf-8") as f:
+            f.write('{"network_enabled": tru')          # обрезанный JSON
+        old_dir = CFG.DATA_DIR
+        try:
+            CFG.DATA_DIR = folder
+            s = CFG.Settings.load()
+            self.assertTrue(s.config_load_error, "повреждение файла настроек не отмечено")
+            self.assertTrue(s.config_backup and os.path.exists(s.config_backup),
+                            "копия повреждённого файла не сохранена")
+        finally:
+            CFG.DATA_DIR = old_dir
+
+    def test_SIL_02_broken_json_field_is_logged(self):
+        before = db.count("ops_journal", "action=?", ("storage.bad_json",))
+        row = {"payload": "{не json"}
+        out = db.dec(row, "payload")
+        self.assertEqual(out["payload"], "{не json")     # значение не потеряно
+        self.assertEqual(db.count("ops_journal", "action=?", ("storage.bad_json",)), before + 1)
+        db.dec({"payload": "{не json"}, "payload")        # повторно — без спама
+        self.assertEqual(db.count("ops_journal", "action=?", ("storage.bad_json",)), before + 1)
+
+    def test_SIL_03_lost_event_and_failed_audit_are_logged(self):
+        from isheika.workflow import events as EVW
+        rid = self.make_research("потерянное событие")
+        original = db.insert
+
+        def flaky(table, row, *a, **k):
+            if table == "workflow_events":
+                raise RuntimeError("лента недоступна")
+            return original(table, row, *a, **k)
+
+        db.insert = flaky
+        try:
+            before = db.count("ops_journal", "action=?", ("workflow.event_lost",))
+            EVW.emit("job.progress", research_id=rid, payload={"stage": "source_search"})
+            self.assertEqual(db.count("ops_journal", "action=?", ("workflow.event_lost",)), before + 1)
+        finally:
+            db.insert = original
+
+        def flaky_audit(table, row, *a, **k):
+            if table == "audit_log":
+                raise RuntimeError("аудит недоступен")
+            return original(table, row, *a, **k)
+
+        db.insert = flaky_audit
+        try:
+            before = db.count("ops_journal", "action=?", ("audit.write_failed",))
+            S.audit("tester", "test.action", "test", None)
+            self.assertEqual(db.count("ops_journal", "action=?", ("audit.write_failed",)), before + 1)
+        finally:
+            db.insert = original
+
+
+class RestartTests(BaseCase):
+    def test_QUE_08_interrupted_research_is_marked_on_restore(self):
+        rid = self.make_research("прервано перезапуском")
+        ENG.set_research_state(rid, "queued", reason="постановка в очередь")
+        ENG.set_research_state(rid, "running", reason="имитация прежнего процесса")
+        ENG._RUNNING.clear()
+        info = ENG.restore_queue()
+        self.assertGreaterEqual(info["interrupted"], 1)
+        row = db.one("SELECT status FROM core_researches WHERE id=?", (rid,))
+        self.assertEqual(row["status"], "partial")
+        self.assertTrue(db.count("workflow_events", "research_id=? AND event_type=?",
+                                 (rid, "research.interrupted")) >= 1)

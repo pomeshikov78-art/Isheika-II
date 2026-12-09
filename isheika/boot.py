@@ -104,6 +104,13 @@ def self_check() -> list[dict]:
     def add(name: str, ok: bool, detail: str = ""):
         checks.append({"check": name, "ok": bool(ok), "detail": str(detail)[:400]})
 
+    if getattr(SETTINGS, "config_load_error", ""):
+        add("Файл настроек прочитан", False,
+            f"config.json повреждён ({SETTINGS.config_load_error}); применены значения по умолчанию"
+            + (f"; копия: {SETTINGS.config_backup}" if SETTINGS.config_backup else ""))
+    else:
+        add("Файл настроек прочитан", True, "config.json применён либо отсутствует (значения по умолчанию)")
+
     try:
         SETTINGS.ensure_dirs()
         probe = os.path.join(DATA_DIR, ".boot-probe")

@@ -159,6 +159,13 @@ def main() -> int:
         check("ai-tasks", "GET", f"/api/v1/ai-tasks?research_id={rid}", right="ai.read")
         check("reports", "GET", f"/api/v1/reports?research_id={rid}")
         check("logs", "GET", f"/api/v1/logs?research_id={rid}&limit=20", right="logs.read")
+        # ИД-50: постраничный просмотр оснований находки диагностики
+        check("diagnostics/examples", "GET", "/api/v1/diagnostics/examples?code=DIA-02&limit=5",
+              right="logs.read")
+        check("diagnostics/examples неизвестное правило → 422", "GET",
+              "/api/v1/diagnostics/examples?code=DIA-999", expect=422)
+        check("diagnostics/examples?limit=abc → 422", "GET",
+              "/api/v1/diagnostics/examples?code=DIA-02&limit=abc", expect=422)
         check("events", "GET", f"/api/v1/events?research_id={rid}&limit=20")
         reps = c.call("GET", f"/api/v1/reports?research_id={rid}")[2]
         if isinstance(reps, dict) and reps.get("items"):

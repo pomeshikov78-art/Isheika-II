@@ -227,9 +227,38 @@ window.Screens = window.Screens || {};
             ${App.alert(f.severity === 'critical' || f.severity === 'error' ? 'error' : f.severity === 'warn' ? 'warn' : 'info', esc(f.detail))}
             ${App.kv({'Важность': sevTag(f.severity), 'Случаев': f.count,
                       'Что делать': esc(f.recommendation)})}
-            <details class="acc"><summary>Основания (${Math.min(f.count, 10)} из ${f.count})</summary>
-              <pre class="boot-log">${esc(JSON.stringify(f.evidence, null, 1))}</pre></details>`);
+            <details class="acc"><summary>Основания (${f.examples_shown ?? Math.min(f.count, 10)} из ${f.examples_total ?? f.count})</summary>
+              <pre class="boot-log">${esc(JSON.stringify(f.evidence, null, 1))}</pre>
+              ${(f.examples_total ?? 0) > (f.examples_shown ?? 0)
+                ? `<div class="row"><button class="btn sm" data-more="${esc(f.code)}">Показать все основания (${f.examples_total})</button>
+                   <span class="tiny muted" data-more-note="${esc(f.code)}">Показаны первые ${f.examples_shown}. Правило только читает данные.</span></div>
+                   <div data-more-box="${esc(f.code)}"></div>` : ''}</details>`);
           list.appendChild(card);
+          // ИД-50: постраничный просмотр всех оснований находки
+          card.querySelector(`[data-more="${f.code}"]`)?.addEventListener('click', async ev => {
+            const btn = ev.currentTarget;
+            const box = card.querySelector(`[data-more-box="${f.code}"]`);
+            const note = card.querySelector(`[data-more-note="${f.code}"]`);
+            const shown = Number(btn.dataset.offset || 0);
+            btn.disabled = true;
+            try {
+              const q = {code: f.code, limit: 50, offset: shown};
+              if (scope) q.research_id = scope;
+              const page = await App.get('/api/v1/diagnostics/examples', q);
+              const pre = document.createElement('pre');
+              pre.className = 'boot-log';
+              pre.textContent = JSON.stringify(page.items, null, 1);
+              box.appendChild(pre);
+              const next = shown + page.items.length;
+              btn.dataset.offset = String(next);
+              note.textContent = `Показано ${next} из ${page.total}.`;
+              if (next >= page.total) { btn.remove(); }
+              else { btn.textContent = `Показать ещё (${page.total - next})`; btn.disabled = false; }
+            } catch (e) {
+              note.textContent = 'Не удалось загрузить основания: ' + e.message;
+              btn.disabled = false;
+            }
+          });
         });
         document.getElementById('dg-scope').addEventListener('change', ev =>
           App.go('journal', {tab: 'contradictions', scope: ev.target.value}));

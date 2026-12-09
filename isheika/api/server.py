@@ -676,6 +676,15 @@ def r_diagnostics(req, m, body):
     return S.diagnostics_run(req.qs.get("research_id"))
 
 
+@route("GET", r"/api/v1/diagnostics/examples")
+def r_diagnostics_examples(req, m, body):
+    """ИД-50: все основания находки страницами (просмотр, правила только читают)."""
+    S.require(req.session, "logs.read")
+    return S.diagnostics_examples(req.qs.get("code", ""), req.qs.get("research_id"),
+                                  limit=qs_int(req, "limit", 50, hi=500),
+                                  offset=qs_int(req, "offset", 0))
+
+
 @route("POST", r"/api/v1/diagnostics/run")
 def r_diagnostics_run(req, m, body):
     """Прогон правил с записью найденных противоречий в журнал действий."""
@@ -1233,6 +1242,15 @@ def main(*, open_browser: bool = False, port_auto: bool = False) -> int:
     configure_console()
     httpd = serve_auto(port=SETTINGS.port, port_auto=port_auto)
     start_slo_scheduler()
+    # ИД-49: очередь ожидания переживает перезапуск — восстанавливаем и запускаем
+    try:
+        from ..workflow import engine as _engine
+        restored = _engine.restore_queue()
+        if restored.get("restored"):
+            print(f'Очередь исследований восстановлена: {restored["restored"]}, '
+                  f'ждут места: {restored["left_in_queue"]}', flush=True)
+    except Exception as exc:      # отказ восстановления не мешает запуску сервера
+        print(f"Очередь исследований не восстановлена: {exc}", flush=True)
     host, bound = httpd.server_address[:2]
     shown = "127.0.0.1" if host in ("0.0.0.0", "::") else host
     url = f"http://{shown}:{bound}/"

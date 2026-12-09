@@ -446,6 +446,42 @@ try {
   });
 } finally { window.fetch = origFetch; }
 
+// ── ред. 1.6.2: постраничный просмотр всех оснований находки (ИД-50)
+const origGet = App.get;
+App.get = async (path, params) => {
+  if (path === '/api/v1/diagnostics') {
+    return {ok: false, rules: 24, cases: 23, counts: {error: 1}, broken_rules: [],
+            checked_at: new Date().toISOString(),
+            findings: [{code: 'DIA-02', severity: 'error', title: 'Переход состояния запрещён автоматом',
+                        detail: 'проверка постраничного просмотра', count: 23,
+                        evidence: [{entity: 'research:0'}], examples_shown: 1, examples_total: 23,
+                        recommendation: 'перевести изменение статуса на states.assert_transition'}]};
+  }
+  if (path === '/api/v1/diagnostics/examples') {
+    const off = Number((params && params.offset) || 0);
+    const items = Array.from({length: 23 - off}, (_, i) => ({entity: 'research:' + (off + i)}));
+    return {code: 'DIA-02', items, total: 23, limit: 50, offset: off, truncated: false};
+  }
+  return origGet(path, params);
+};
+try {
+  App.go('journal', {tab: 'contradictions'});
+  await sleep(1800);
+  t('диагностика: видно, что основания показаны не полностью', () => {
+    const btn = window.document.querySelector('[data-more="DIA-02"]');
+    return btn ? true : 'кнопки «показать все основания» нет';
+  });
+  window.document.querySelector('[data-more="DIA-02"]')?.click();
+  await sleep(900);
+  t('диагностика: все основания догружены страницей', () => {
+    const note = window.document.querySelector('[data-more-note="DIA-02"]');
+    const box = window.document.querySelector('[data-more-box="DIA-02"]');
+    const txt = note ? note.textContent : '';
+    return /Показано 23 из 23/.test(txt) && box && box.textContent.includes('research:22')
+      ? true : 'основания не догружены: ' + txt.slice(0, 60);
+  });
+} finally { App.get = origGet; }
+
 console.log(extra.map(([ok, n, note]) => `${ok ? 'OK  ' : 'FAIL'} ${n.padEnd(40)} ${note}`).join('\n'));
 
 const total = routes.length + extra.length;

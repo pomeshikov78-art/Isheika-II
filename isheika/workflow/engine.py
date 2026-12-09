@@ -35,7 +35,8 @@ STAGES: list[tuple[str, str, list[str]]] = [
 HANDLERS: dict[str, Callable[[dict, dict], dict]] = {}
 _RUNNING: dict[str, threading.Thread] = {}
 _CANCEL: dict[str, threading.Event] = {}
-# ИД-45: очередь ожидания освобождения места (research_id, resume, correlation_id)
+# ИД-45: очередь ожидания освобождения места; ИД-49: она же хранится в БД
+# (таблица research_queue), поэтому переживает перезапуск программы.
 _QUEUE: list[tuple[str, bool, str | None]] = []
 _LOCK = threading.RLock()
 
@@ -122,6 +123,7 @@ def progress(job_id: str, processed: int, total: int, message: str = "") -> None
 def cancel(research_id: str) -> None:
     with _LOCK:
         _QUEUE[:] = [item for item in _QUEUE if item[0] != research_id]
+        db.execute("DELETE FROM research_queue WHERE research_id=?", (research_id,))
         ev = _CANCEL.get(research_id)
         if ev:
             ev.set()
@@ -138,12 +140,54 @@ def is_cancelled(research_id: str) -> bool:
     return bool(ev and ev.is_set())
 
 
+def _queue_rows() -> list[dict]:
+    """Порядок ожидания из БД: время постановки, затем rowid (ИД-49)."""
+    return db.query("SELECT * FROM research_queue ORDER BY created_at, rowid")
+
+
 def queue_state() -> dict:
-    """ИД-45: состояние очереди исследований (видно в API и журнале)."""
+    """ИД-45/ИД-49: состояние очереди исследований (видно в API и журнале)."""
     with _LOCK:
         return {"running": len(_RUNNING), "limit": max(1, int(SETTINGS.max_parallel_research)),
-                "queued": [rid for rid, _, _ in _QUEUE],
+                "queued": [r["research_id"] for r in _queue_rows()],
                 "queue_limit": max(0, int(SETTINGS.research_queue_limit))}
+
+
+def restore_queue() -> dict:
+    """ИД-49: после перезапуска ожидающие исследования запускаются сами.
+
+    Вызывается при старте сервера: очередь читается из БД, освободившиеся места
+    сразу заполняются, остальные ждут в том же порядке.
+    """
+    with _LOCK:
+        # ИД-49: исследование, оставшееся running от прежнего процесса, никогда
+        # не завершится — помечаем прерванным, чтобы аналитик мог продолжить.
+        stale = db.query("SELECT id FROM core_researches WHERE status='running'")
+        for r in stale:
+            if r["id"] in _RUNNING and _RUNNING[r["id"]].is_alive():
+                continue
+            set_research_state(r["id"], "partial", reason="Прервано перезапуском программы")
+            events.emit("research.interrupted", research_id=r["id"], severity="warning",
+                        payload={"reason": "перезапуск программы"})
+        _QUEUE.clear()
+        for r in _queue_rows():
+            row = db.one("SELECT status FROM core_researches WHERE id=?", (r["research_id"],))
+            if row is None or row["status"] == "cancelled":
+                db.execute("DELETE FROM research_queue WHERE research_id=?", (r["research_id"],))
+                continue
+            _QUEUE.append((r["research_id"], bool(r["resume"]), r["correlation_id"]))
+        restored = len(_QUEUE)
+    _pump()
+    if restored:
+        try:
+            from .. import journal
+            journal.record("info", "workflow", "workflow.queue_restored",
+                           message=f"После перезапуска восстановлена очередь исследований: {restored}",
+                           source="workflow", detail={"restored": restored,
+                                                       "left_in_queue": len(_QUEUE)})
+        except Exception:
+            pass
+    return {"restored": restored, "left_in_queue": len(_QUEUE), "interrupted": len(stale)}
 
 
 def _launch(research_id: str, *, resume: bool, cid: str | None) -> dict:
@@ -169,6 +213,7 @@ def _pump() -> None:
         limit = max(1, int(SETTINGS.max_parallel_research))
         while _QUEUE and len(_RUNNING) < limit:
             rid, resume, cid = _QUEUE.pop(0)
+            db.execute("DELETE FROM research_queue WHERE research_id=?", (rid,))
             row = db.one("SELECT status FROM core_researches WHERE id=?", (rid,))
             if row is None or row["status"] == "cancelled":
                 continue
@@ -204,6 +249,8 @@ def start(research_id: str, *, resume: bool = False) -> dict:
                                 f"и очередь заполнена ({len(_QUEUE)}/{q_limit}). "
                                 "Дождитесь завершения или отмените одно из них.")
             _QUEUE.append((research_id, resume, cid))
+            db.execute("INSERT OR REPLACE INTO research_queue (research_id, resume, correlation_id, created_at) "
+                       "VALUES (?,?,?,?)", (research_id, 1 if resume else 0, cid, iso_now()))
             position = len(_QUEUE)
             set_research_state(research_id, "queued", reason="Ожидание свободного места")
             events.emit("research.queued", research_id=research_id,
@@ -389,8 +436,9 @@ def _summary(result: dict) -> dict:
 def status(research_id: str) -> dict:
     jobs = db.query("SELECT * FROM workflow_jobs WHERE research_id=? ORDER BY created_at", (research_id,))
     with _LOCK:
-        position = next((n for n, (rid, _, _) in enumerate(_QUEUE, start=1) if rid == research_id), None)
-        queued_total = len(_QUEUE)
+        rows = [r["research_id"] for r in _queue_rows()]
+        position = rows.index(research_id) + 1 if research_id in rows else None
+        queued_total = len(rows)
     return {"research_id": research_id,
             "jobs": [db.dec(j, "depends_on", "result") for j in jobs],
             "running": research_id in _RUNNING and _RUNNING[research_id].is_alive(),

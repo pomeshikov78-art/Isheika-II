@@ -92,8 +92,17 @@ def audit(actor: str, action: str, kind: str | None = None, entity_id: str | Non
                                 "correlation_id": telemetry.correlation_id(),
                                 "http_status": http_status, "duration_ms": duration_ms,
                                 "payload": payload or {}, "created_at": iso_now()})
-    except Exception:
-        pass
+    except Exception as exc:      # noqa: BLE001
+        # ИД-51: непроведённое действие аудита — потеря следа, а не мелочь.
+        try:
+            from .. import journal
+            journal.record("warn", "action", "audit.write_failed",
+                           message=f"Действие {action} не записано в аудит",
+                           source="server", outcome="fail", actor=actor, research_id=research_id,
+                           detail={"action": action, "entity_kind": kind, "entity_id": entity_id,
+                                   "reason": f"{type(exc).__name__}: {exc}"[:200]})
+        except Exception:
+            pass
     # Журнал действий (ред. 1.4.0): то же действие в сквозном журнале — с исходом,
     # длительностью и подписью дефекта, чтобы отказ искался фильтром, а не глазами.
     try:
@@ -1013,6 +1022,13 @@ def diagnostics_run(research_id: str | None = None, *, to_journal: bool = False,
         audit(actor, "diagnostics.run", "diagnostics", None, research_id,
               {"findings": len(res["findings"]), "cases": res["cases"]})
     return res
+
+
+def diagnostics_examples(code: str, research_id: str | None = None, *,
+                         limit: int = 50, offset: int = 0) -> dict:
+    """ИД-50: страница оснований находки диагностики."""
+    from .. import diagnostics
+    return diagnostics.examples(code, research_id, limit=limit, offset=offset)
 
 
 # ------------------------------------------------------------------ эксплуатация (P6, ред. 1.3)

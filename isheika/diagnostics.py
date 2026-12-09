@@ -33,14 +33,17 @@ def _finding(code: str, severity: str, title: str, detail: str, count: int,
              evidence: list, recommendation: str, research_id: str | None = None) -> dict:
     # ИД-46: примеров показывается не больше 10 — это должно быть видно,
     # иначе список выглядит полным, а расхождение имеет больший масштаб.
+    shown = evidence if _FULL_EXAMPLES.get() else evidence[:10]
     return {"code": code, "severity": severity, "title": title, "detail": detail,
-            "count": int(count), "evidence": evidence[:10],
-            "examples_shown": len(evidence[:10]), "examples_total": len(evidence),
+            "count": int(count), "evidence": shown,
+            "examples_shown": len(shown), "examples_total": len(evidence),
             "examples_truncated": len(evidence) > 10,
             "recommendation": recommendation, "research_id": research_id}
 
 
 _WINDOWS: contextvars.ContextVar = contextvars.ContextVar("diag_windows", default=None)
+# ИД-50: полный список оснований нужен для постраничного просмотра
+_FULL_EXAMPLES: contextvars.ContextVar = contextvars.ContextVar("diag_full_examples", default=False)
 
 
 def _window(rows: list, limit: int) -> dict:
@@ -500,6 +503,33 @@ RULES = [
 
 def rule_fn(name: str):
     return globals()[name]
+
+
+def examples(code: str, research_id: str | None = None, *,
+             limit: int = 50, offset: int = 0) -> dict:
+    """ИД-50: все основания находки страницами, а не первые десять.
+
+    Правило выполняется заново (оно только читает данные), полный список
+    оснований нарезается на страницы — расхождение можно разобрать целиком.
+    """
+    from .contracts import CoreError
+    rule = next((r for r in RULES if r[0] == code), None)
+    if rule is None:
+        raise CoreError("E_VALIDATION", f"Неизвестное правило проверки: {code}")
+    limit = max(1, min(int(limit), 500))
+    offset = max(0, int(offset))
+    token = _FULL_EXAMPLES.set(True)
+    try:
+        found = rule_fn(rule[2])(research_id) or []
+    finally:
+        _FULL_EXAMPLES.reset(token)
+    item = next((f for f in found if f["code"] == code), None)
+    all_rows = (item or {}).get("evidence") or []
+    page = all_rows[offset:offset + limit]
+    return {"code": code, "title": rule[1], "research_id": research_id,
+            "items": page, "total": len(all_rows), "limit": limit, "offset": offset,
+            "truncated": offset + len(page) < len(all_rows),
+            "count": (item or {}).get("count", len(all_rows))}
 
 
 def run(*, research_id: str | None = None, to_journal: bool = False, actor: str = "system") -> dict:

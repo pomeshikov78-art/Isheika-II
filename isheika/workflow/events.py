@@ -40,8 +40,17 @@ def emit(event_type: str, *, research_id: str | None = None, job_id: str | None 
         db.insert("workflow_events", ev)
         row = db.one("SELECT seq FROM workflow_events WHERE id=?", (ev["id"],))
         ev["seq"] = row["seq"] if row else None
-    except Exception:
-        pass
+    except Exception as exc:      # noqa: BLE001
+        # ИД-51: событие ленты терялось молча — мониторинг выглядел полным.
+        try:
+            from .. import journal
+            journal.record("warn", "workflow", "workflow.event_lost",
+                           message=f"Событие {event_type} не сохранено в ленту",
+                           source="workflow", outcome="fail", research_id=research_id,
+                           detail={"event_type": event_type,
+                                   "reason": f"{type(exc).__name__}: {exc}"[:200]})
+        except Exception:
+            pass
     # Журнал действий: предупреждения и отказы этапов/ИИ должны быть находимы
     # фильтром по уровню и подписи дефекта, а не только в ленте конкретного запуска.
     if severity in ("warning", "warn", "error", "critical"):

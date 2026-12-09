@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import os
+import sys
+import time
 from dataclasses import dataclass, field, asdict
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -73,6 +75,9 @@ class Settings:
     # --- API v1.1 (ИД-04): единый каталог маршрутов, срок совместимости старых путей
     api_legacy_compat: bool = False
     api_legacy_sunset: str = "2027-05-24"
+    # ИД-51: следы повреждённого файла настроек (заполняются при загрузке)
+    config_load_error: str = ""
+    config_backup: str = ""
 
     @staticmethod
     def load() -> "Settings":
@@ -84,8 +89,22 @@ class Settings:
                     for k, v in json.load(f).items():
                         if hasattr(s, k):
                             setattr(s, k, v)
-            except Exception:
-                pass
+            except Exception as exc:      # noqa: BLE001
+                # ИД-51 (ред. 1.6.2): повреждённый файл настроек молча менял
+                # политику (сеть, платный ИИ) на значения по умолчанию.
+                # Теперь причина видна, а файл сохраняется для разбора.
+                s.config_load_error = f"{type(exc).__name__}: {exc}"[:300]
+                try:
+                    backup = cfg + ".broken-" + time.strftime("%Y%m%d-%H%M%S")
+                    with open(cfg, "rb") as src, open(backup, "wb") as dst:
+                        dst.write(src.read())
+                    s.config_backup = backup
+                except Exception:
+                    pass
+                print(f"ВНИМАНИЕ: файл настроек повреждён ({s.config_load_error}); "
+                      f"применены значения по умолчанию"
+                      + (f", копия: {s.config_backup}" if s.config_backup else ""),
+                      file=sys.stderr, flush=True)
         for k in ("profile", "port", "ai_mode", "network_enabled", "allow_paid_ai", "contact_email"):
             env = os.environ.get("ISHEIKA_" + k.upper())
             if env is not None:
