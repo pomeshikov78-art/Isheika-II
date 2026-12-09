@@ -1,18 +1,18 @@
 {
   "artifact": "/tmp/arena/tenants/71ebd7cc-b365-41c5-863c-79f587b1df1f/sessions/f005aeb6-2bf1-5ac0-9c2e-bbd5597fcc55/workspace/repo/release/ISHEIKA-NTR-AI.exe",
-  "app_version": "1.5.3",
+  "app_version": "1.6.0",
   "python": "3.11.9",
-  "built_at": "2026-11-25T08:43:07+00:00",
-  "size_bytes": 10247709,
-  "sha256": "51a728c1e26735212b869c9cc11be496e730b9dca3eba83fa607219404801b63",
+  "built_at": "2026-12-09T04:24:18+00:00",
+  "size_bytes": 10259264,
+  "sha256": "015ae50931c3c66d2d3e3de484fbb0945deff261c29a98b9a458ff5b432c6431",
   "sfx": {
     "file": "/tmp/arena/tenants/71ebd7cc-b365-41c5-863c-79f587b1df1f/sessions/f005aeb6-2bf1-5ac0-9c2e-bbd5597fcc55/workspace/repo/tools/vendor/7zSD.sfx",
     "sha256": "18b4c189f195d55fe1e6c08d6a186d31c89d6c3c55afe122a55230078f7ea294",
     "size_bytes": 128000
   },
   "payload": {
-    "files_in_app": 137,
-    "archive_bytes": 10119331,
+    "files_in_app": 141,
+    "archive_bytes": 10130886,
     "config_bytes": 378,
     "top_level": [
       "VERSION.txt",
@@ -27,8 +27,8 @@
   "sevenzip": "/usr/bin/7z",
   "portable_zip": {
     "file": "/tmp/arena/tenants/71ebd7cc-b365-41c5-863c-79f587b1df1f/sessions/f005aeb6-2bf1-5ac0-9c2e-bbd5597fcc55/workspace/repo/release/ISHEIKA-NTR-AI-portable.zip",
-    "size_bytes": 12537900,
-    "sha256": "6b37d6e21618dd7b769d3d68b6237978033e3e2c418b435d3e8dc2eac2bda8ef",
+    "size_bytes": 12560331,
+    "sha256": "d3edad80272848cc385c1390c0252c9734313ec60889c7346ae8dd617ee3bc0c",
     "note": "распаковать и запустить isheika.cmd — тот же образ без SFX"
   },
   "structure": {
@@ -147,7 +147,7 @@
         "ok": true
       }
     ],
-    "log_tail": "ИЩЕЙКА НТР AI · профиль DEV · http://127.0.0.1:8011/\nЗагрузка boot-c99d3e9f-6cf8-49b2-98bd-2267a7a49253: исправно\n  ✓ Конфигурация — профиль DEV, сеть выкл, платный ИИ запрещён\n  ✓ Каталоги данных\n  ✓ База данных и миграции — 0001_init, 0002_tz_v11, 0003_observability, 0004_ops, 0005_boot_log, 0006_journal, 0007_translation, 0008_idempotency\n  ✓ Реестры источников и методик — источников 806, стран 35, коннекторов 24\n  ✓ Обработчики этапов — workflow.pipeline импортирован\n  ✓ Ресурсы интерфейса — проверено 9\n  ✓ Маршруты API — 100 маршрутов\n  ✓ Привязка порта — 127.0.0.1:8011\n  ✓ Планировщик самопроверок — шаг 60 с\n  ✓ Каталог данных доступен на запись — /tmp/isheika-exe-data\n  ✓ База данных целостна — quick_check=ok; миграции: 0001_init, 0002_tz_v11, 0003_observability, 0004_ops, 0005_boot_log, 0006_journal, 0007_translation, 0008_idempotency\n  ✓ Реестры загружены — registry_sources=806; dict_countries=35; registry_connectors=24; ai_providers=18\n  ✓ Ресурсы интерфейса на месте — проверено 9\n  ✓ Маршруты API зарегистрированы — 100 маршрутов\n  ✓ Доверенные сертификаты на месте — корней всего 153; системных 153; в наборе приложения 150\n  ✓ Подсистемы отвечают — api=ok (0.022 мс); database=ok (8.336 мс); storage=ok (3.298 мс)\nЖурнал загрузки: /tmp/isheika-exe-data\\boot-log.txt\nДиагностика в браузере: http://127.0.0.1:8011/api/v1/boot-log\n",
+    "log_tail": "ИЩЕЙКА НТР AI · профиль DEV · http://127.0.0.1:8011/\nЗагрузка boot-217dfcb2-8f9f-4885-b784-420bcfa840e9: исправно\n  ✓ Конфигурация — профиль DEV, сеть выкл, платный ИИ запрещён\n  ✓ Каталоги данных\n  ✓ База данных и миграции — 0001_init, 0002_tz_v11, 0003_observability, 0004_ops, 0005_boot_log, 0006_journal, 0007_translation, 0008_idempotency, 0009_integrity_scale\n  ✓ Реестры источников и методик — источников 806, стран 35, коннекторов 24\n  ✓ Обработчики этапов — workflow.pipeline импортирован\n  ✓ Ресурсы интерфейса — проверено 9\n  ✓ Маршруты API — 100 маршрутов\n  ✓ Привязка порта — 127.0.0.1:8011\n  ✓ Планировщик самопроверок — шаг 60 с\n  ✓ Каталог данных доступен на запись — /tmp/isheika-exe-data\n  ✓ База данных целостна — quick_check=ok; миграции: 0001_init, 0002_tz_v11, 0003_observability, 0004_ops, 0005_boot_log, 0006_journal, 0007_translation, 0008_idempotency, 0009_integrity_scale\n  ✓ Реестры загружены — registry_sources=806; dict_countries=35; registry_connectors=24; ai_providers=18\n  ✓ Ресурсы интерфейса на месте — проверено 9\n  ✓ Маршруты API зарегистрированы — 100 маршрутов\n  ✓ Доверенные сертификаты на месте — корней всего 153; системных 153; в наборе приложения 150\n  ✓ Подсистемы отвечают — api=ok (0.019 мс); database=ok (9.316 мс); storage=ok (3.939 мс)\nЖурнал загрузки: /tmp/isheika-exe-data\\boot-log.txt\nДиагностика в браузере: http://127.0.0.1:8011/api/v1/boot-log\n",
     "ok": true
   },
   "wine_launch": {
@@ -171,7 +171,7 @@
       }
     ],
     "ui_bytes": 16245,
-    "log_tail": "  ✓ База данных и миграции — 0001_init, 0002_tz_v11, 0003_observability, 0004_ops, 0005_boot_log, 0006_journal, 0007_translation, 0008_idempotency\n  ✓ Реестры источников и методик — источников 806, стран 35, коннекторов 24\n  ✓ Обработчики этапов — workflow.pipeline импортирован\n  ✓ Ресурсы интерфейса — проверено 9\n  ✓ Маршруты API — 100 маршрутов\n  ✓ Привязка порта — 127.0.0.1:8021\n  ✓ Планировщик самопроверок — шаг 60 с\n  ✓ Каталог данных доступен на запись — C:\\users\\root\\AppData\\Local\\IsheikaNTR-AI\n  ✓ База данных целостна — quick_check=ok; миграции: 0001_init, 0002_tz_v11, 0003_observability, 0004_ops, 0005_boot_log, 0006_journal, 0007_translation, 0008_idempotency\n  ✓ Реестры загружены — registry_sources=806; dict_countries=35; registry_connectors=24; ai_providers=18\n  ✓ Ресурсы интерфейса на месте — проверено 9\n  ✓ Маршруты API зарегистрированы — 100 маршрутов\n  ✓ Доверенные сертификаты на месте — корней всего 153; системных 153; в наборе приложения 150\n  ✓ Подсистемы отвечают — api=ok (0.012 мс); database=ok (17.941 мс); storage=ok (3.766 мс)\nЖурнал загрузки: C:\\users\\root\\AppData\\Local\\IsheikaNTR-AI\\boot-log.txt\nДиагностика в браузере: http://127.0.0.1:8021/api/v1/boot-log\n",
+    "log_tail": "2_tz_v11, 0003_observability, 0004_ops, 0005_boot_log, 0006_journal, 0007_translation, 0008_idempotency, 0009_integrity_scale\n  ✓ Реестры источников и методик — источников 806, стран 35, коннекторов 24\n  ✓ Обработчики этапов — workflow.pipeline импортирован\n  ✓ Ресурсы интерфейса — проверено 9\n  ✓ Маршруты API — 100 маршрутов\n  ✓ Привязка порта — 127.0.0.1:8021\n  ✓ Планировщик самопроверок — шаг 60 с\n  ✓ Каталог данных доступен на запись — C:\\users\\root\\AppData\\Local\\IsheikaNTR-AI\n  ✓ База данных целостна — quick_check=ok; миграции: 0001_init, 0002_tz_v11, 0003_observability, 0004_ops, 0005_boot_log, 0006_journal, 0007_translation, 0008_idempotency, 0009_integrity_scale\n  ✓ Реестры загружены — registry_sources=806; dict_countries=35; registry_connectors=24; ai_providers=18\n  ✓ Ресурсы интерфейса на месте — проверено 9\n  ✓ Маршруты API зарегистрированы — 100 маршрутов\n  ✓ Доверенные сертификаты на месте — корней всего 153; системных 153; в наборе приложения 150\n  ✓ Подсистемы отвечают — api=ok (0.033 мс); database=ok (8.604 мс); storage=ok (5.889 мс)\nЖурнал загрузки: C:\\users\\root\\AppData\\Local\\IsheikaNTR-AI\\boot-log.txt\nДиагностика в браузере: http://127.0.0.1:8021/api/v1/boot-log\n",
     "ok": true
   },
   "wine_tests": {
@@ -179,7 +179,7 @@
     "returncode": 0,
     "tail": [
       "----------------------------------------------------------------------",
-      "Ran 287 tests in 31.173s",
+      "Ran 311 tests in 43.988s",
       "",
       "OK"
     ],
@@ -273,14 +273,14 @@
     "assets_total": 9,
     "boot_log_ok": true,
     "boot_checks": 7,
-    "app_version": "1.5.3",
+    "app_version": "1.6.0",
     "missing_asset_status": 404,
-    "log_tail": " ✓ Каталоги данных\n  ✓ База данных и миграции — 0001_init, 0002_tz_v11, 0003_observability, 0004_ops, 0005_boot_log, 0006_journal, 0007_translation, 0008_idempotency\n  ✓ Реестры источников и методик — источников 806, стран 35, коннекторов 24\n  ✓ Обработчики этапов — workflow.pipeline импортирован\n  ✓ Ресурсы интерфейса — проверено 9\n  ✓ Маршруты API — 100 маршрутов\n  ✓ Привязка порта — 127.0.0.1:8031\n  ✓ Планировщик самопроверок — шаг 60 с\n  ✓ Каталог данных доступен на запись — /tmp/isheika-linux-data-duykylvl\n  ✓ База данных целостна — quick_check=ok; миграции: 0001_init, 0002_tz_v11, 0003_observability, 0004_ops, 0005_boot_log, 0006_journal, 0007_translation, 0008_idempotency\n  ✓ Реестры загружены — registry_sources=806; dict_countries=35; registry_connectors=24; ai_providers=18\n  ✓ Ресурсы интерфейса на месте — проверено 9\n  ✓ Маршруты API зарегистрированы — 100 маршрутов\n  ✓ Доверенные сертификаты на месте — корней всего 150; системных 150; в наборе приложения 150\n  ✓ Подсистемы отвечают — api=ok (0.014 мс); database=ok (3.705 мс); storage=ok (0.238 мс)\nЖурнал загрузки: /tmp/isheika-linux-data-duykylvl/boot-log.txt\nДиагностика в браузере: http://127.0.0.1:8031/api/v1/boot-log\n",
+    "log_tail": "и — 0001_init, 0002_tz_v11, 0003_observability, 0004_ops, 0005_boot_log, 0006_journal, 0007_translation, 0008_idempotency, 0009_integrity_scale\n  ✓ Реестры источников и методик — источников 806, стран 35, коннекторов 24\n  ✓ Обработчики этапов — workflow.pipeline импортирован\n  ✓ Ресурсы интерфейса — проверено 9\n  ✓ Маршруты API — 100 маршрутов\n  ✓ Привязка порта — 127.0.0.1:8031\n  ✓ Планировщик самопроверок — шаг 60 с\n  ✓ Каталог данных доступен на запись — /tmp/isheika-linux-data-bi7rsp8e\n  ✓ База данных целостна — quick_check=ok; миграции: 0001_init, 0002_tz_v11, 0003_observability, 0004_ops, 0005_boot_log, 0006_journal, 0007_translation, 0008_idempotency, 0009_integrity_scale\n  ✓ Реестры загружены — registry_sources=806; dict_countries=35; registry_connectors=24; ai_providers=18\n  ✓ Ресурсы интерфейса на месте — проверено 9\n  ✓ Маршруты API зарегистрированы — 100 маршрутов\n  ✓ Доверенные сертификаты на месте — корней всего 150; системных 150; в наборе приложения 150\n  ✓ Подсистемы отвечают — api=ok (0.016 мс); database=ok (3.602 мс); storage=ok (0.216 мс)\nЖурнал загрузки: /tmp/isheika-linux-data-bi7rsp8e/boot-log.txt\nДиагностика в браузере: http://127.0.0.1:8031/api/v1/boot-log\n",
     "unit_tests": {
       "returncode": 0,
       "tail": [
         "----------------------------------------------------------------------",
-        "Ran 287 tests in 11.427s",
+        "Ran 311 tests in 13.491s",
         "",
         "OK"
       ],
