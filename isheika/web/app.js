@@ -415,11 +415,37 @@ const App = (() => {
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
   }
   const fileURL = (path, query) => {
+    // RM-21 (IS-23): сессионный токен не попадает в URL файлов. Ссылка помечается
+    // need_dl=1; по клику запрашивается одноразовый токен скачивания (60 с).
     const u = new URL(path, location.origin);
     Object.entries(query || {}).forEach(([k, v]) => u.searchParams.set(k, v));
-    u.searchParams.set('token', S.token);
+    u.searchParams.set('need_dl', '1');
     return u.toString();
   };
+  document.addEventListener('click', async (e) => {
+    const a = e.target && e.target.closest ? e.target.closest('a[href*="need_dl=1"]') : null;
+    if (!a) return;
+    e.preventDefault();
+    const u = new URL(a.href);
+    const path = u.pathname;
+    const kind = path.includes('/reports/') ? 'report'
+      : path.includes('boot-log/export') ? 'boot-log'
+      : path.includes('journal/export') ? 'journal'
+      : path.includes('logs/export') ? 'logs' : 'metrics';
+    const ref = kind === 'report' ? (path.split('/')[4] || '') : (u.searchParams.get('research_id') || '');
+    const fmt = u.searchParams.get('fmt') || '';
+    try {
+      const r = await post('/api/v1/downloads', {kind, ref, fmt});
+      u.searchParams.delete('need_dl');
+      u.searchParams.set('dl', r.token);
+      const tmp = document.createElement('a');
+      tmp.href = u.toString();
+      if (a.target) tmp.target = a.target;
+      document.body.appendChild(tmp); tmp.click(); tmp.remove();
+    } catch (err) {
+      toast('Скачивание не удалось: ' + ((err && err.message) || err), 'err');
+    }
+  });
 
   // ---------------------------------------------------------------- тосты / модал / контекст
   function toast(text, kind = 'info', ms = 5200) {

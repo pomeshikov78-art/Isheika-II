@@ -287,6 +287,19 @@ t('журнал действий: выгрузка CSV подготовлена'
   const a = [...window.document.querySelectorAll('a')].find(x => (x.getAttribute('href') || '').includes('journal/export'));
   return !!a && a.getAttribute('href').includes('fmt=');
 });
+// RM-21 (IS-23): сессионный токен не попадает в URL файлов; скачивание идёт
+// через одноразовый короткоживущий токен, выдаваемый POST /api/v1/downloads.
+let dlProbe = null;
+try {
+  dlProbe = await App.api('/api/v1/downloads', {method: 'POST', body: {kind: 'journal', fmt: 'csv'}});
+} catch (e) { dlProbe = {error: String(e && e.message || e)}; }
+t('RM-21: URL файлов без сессионного токена', () => {
+  const links = [...window.document.querySelectorAll('a[href*="need_dl=1"]')];
+  if (!links.length) return 'на экране нет файловых ссылок need_dl=1';
+  return links.every(a => !a.getAttribute('href').includes('token=')) ? true : 'сессионный токен в URL файла';
+});
+t('RM-21: одноразовый токен скачивания выдан', () =>
+  (dlProbe && dlProbe.token && dlProbe.expires_in === 60) ? true : JSON.stringify(dlProbe).slice(0, 80));
 App.go('journal', {tab: 'contradictions'});
 await sleep(1800);
 t('противоречия: правила показаны', () => {

@@ -98,7 +98,7 @@ class StaticTests(BaseCase):
         index = js_code("index.html")
         scripts = re.findall(r'<script src="([^"]+)"></script>', index)
         self.assertTrue(scripts, "в разметке нет подключаемых сценариев")
-        expected = {"charts.js": "Charts", "app.js": "App"}
+        expected = {"charts.js": "Charts", "app.js": "App", "boot.js": "__isheikaBoot"}
         for name in scripts:
             obj = expected.get(name, "Screens")     # screens_*.js расширяют общий реестр экранов
             src = js_code(name)
@@ -208,29 +208,30 @@ class BootTests(BaseCase):
 
     def test_BOOT_08_diagnostics_tolerate_lexical_globals(self):
         """BOOT-08: диагностика видит и window.X, и лексический global (ложный отказ)."""
-        index = js_code("index.html")
-        self.assertIn("B.mod = function", index)
+        bootjs = js_code("boot.js")      # RM-21: диагностика вынесена из inline в boot.js
+        self.assertIn("B.mod = function", bootjs)
         for obj in ("Charts", "Screens", "App"):
-            self.assertIn("B.mod('" + obj + "'", index)
-            self.assertIn("typeof " + obj + " !== 'undefined'", index)
+            self.assertIn("B.mod('" + obj + "'", bootjs)
+            self.assertIn("typeof " + obj + " !== 'undefined'", bootjs)
         # прежняя проверка только по свойству window — источник ложного отказа
-        self.assertNotIn("window.Charts ? 'ok'", index)
+        self.assertNotIn("window.Charts ? 'ok'", bootjs)
 
     def test_BOOT_09_failed_diagnostics_do_not_lock_the_ui(self):
         """BOOT-09: отказ диагностики закрывается — работоспособный интерфейс доступен."""
         index = js_code("index.html")
+        bootjs = js_code("boot.js")      # RM-21: код диагностики — в boot.js
         self.assertIn('id="boot-continue"', index)
-        self.assertIn("B.dismiss = function", index)
-        self.assertIn("addEventListener('click', B.dismiss)", index)
-        self.assertIn("if (B.dismissed)", index)          # повторный отказ не перехватывает экран
-        self.assertIn("B.ready = function", index)        # кнопка показывается только когда App готов
+        self.assertIn("B.dismiss = function", bootjs)
+        self.assertIn("addEventListener('click', B.dismiss)", bootjs)
+        self.assertIn("if (B.dismissed)", bootjs)          # повторный отказ не перехватывает экран
+        self.assertIn("B.ready = function", bootjs)        # кнопка показывается только когда App готов
 
     def test_BOOT_10_expected_scripts_match_markup(self):
         """BOOT-10: список ожидаемых сценариев в диагностике совпадает с разметкой."""
         import re
         index = js_code("index.html")
         declared = re.findall(r'<script src="([^"]+)"></script>', index)
-        expected = re.search(r"var expect = \[([^\]]+)\]", index)
+        expected = re.search(r"var expect = \[([^\]]+)\]", js_code("boot.js"))
         self.assertIsNotNone(expected)
         listed = re.findall(r"'([^']+)'", expected.group(1))
         self.assertEqual(sorted(declared), sorted(listed))

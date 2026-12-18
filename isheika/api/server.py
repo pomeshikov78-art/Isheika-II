@@ -350,6 +350,23 @@ def r_settings_post(req, m, body):
     return S.update_settings(body, actor=req.session["login"])
 
 
+@route("POST", r"/api/v1/downloads")
+def r_downloads(req, m, body):
+    """RM-21 (IS-23): одноразовый короткоживущий токен скачивания вместо
+    сессионного токена в URL файлов (история браузера, прокси, журналы)."""
+    from . import downloads as DL
+    b = body or {}
+    kind = b.get("kind", "")
+    if kind not in DL.KIND_RIGHT:
+        raise CoreError("E_VALIDATION", "kind: допустимы report, boot-log, journal, logs, metrics")
+    S.require(req.session, DL.KIND_RIGHT[kind])
+    ref = str(b.get("ref") or "")
+    fmt = str(b.get("fmt") or "")
+    if kind == "report":
+        S.report_file(ref, fmt or "html")     # существование и формат проверяются сразу
+    return DL.issue(kind, ref, fmt, actor=req.session.get("login", ""))
+
+
 @route("GET", r"/api/v1/settings/secrets")
 def r_secrets(req, m, body):
     S.require(req.session, "settings.read")
@@ -832,6 +849,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Request-ID", getattr(self, "request_id", ""))
         self.send_header("X-Correlation-ID", getattr(self, "correlation_id", "") or getattr(self, "request_id", ""))
         self.send_header("Cache-Control", "no-store")
+        # RM-21 (IS-23): заголовки безопасности во всех ответах. style-src
+        # 'unsafe-inline' — интерфейс использует style-атрибуты; план ужесточения
+        # зафиксирован в ROADMAP_PROGRESS.md (этап 7).
+        self.send_header("Content-Security-Policy", D.SECURITY_CSP)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "DENY")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -973,6 +997,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Connection", "keep-alive")
         self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Content-Security-Policy", D.SECURITY_CSP)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         try:
             self.wfile.write(b": connected\n\n")

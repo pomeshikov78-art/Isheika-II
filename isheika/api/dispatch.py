@@ -30,6 +30,12 @@ ERROR_HTTP = {
 PUBLIC_PATHS = {"/api/v1/auth/login", "/api/v1/system", "/api/v1/countries", "/api/v1/boot-log",
                 "/api/v1/journal/client"}
 
+# RM-21 (IS-23): единая политика для обоих транспортов. style-src 'unsafe-inline'
+# допустим временно (style-атрибуты интерфейса); план ужесточения — ROADMAP_PROGRESS.md.
+SECURITY_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
+                "base-uri 'self'; form-action 'self'")
+
 
 class Headers(dict):
     """Заголовки без учёта регистра (как email.message.Message у stdlib)."""
@@ -123,6 +129,11 @@ def journal_request(method, path, qs, session, status, err_code, duration_ms, *,
                  "info" if method != "GET" else "debug")
         qs = dict(qs or {})
         rid = qs.pop("research_id", None)
+        # RM-21: токены (сессионный в SSE и одноразовый скачивания) не журналируются
+        if qs.pop("token", None):
+            qs["token"] = "***"
+        if qs.pop("dl", None):
+            qs["dl"] = "***"
         # путь с идентификаторами сводится к шаблону — иначе действия не группируются
         template = re.sub(r"/(?:res|doc|rep|job|req|aud|ev|rel|bkp|alr|jrn|cid)-[0-9a-zA-Z-]+",
                           "/{id}", path)
@@ -141,6 +152,20 @@ def journal_request(method, path, qs, session, status, err_code, duration_ms, *,
 
 def _require_logs(req):
     S.require(S.session(req.bearer_token()), "logs.read")
+
+
+def _auth_download(req, kind: str, ref: str = "", fmt: str = ""):
+    """RM-21 (IS-23): файл отдаётся по одноразовому токену ?dl либо по сессии.
+    Токен привязан к виду выгрузки, объекту и формату и гасится при первом
+    использовании; сессионный токен в URL файлов больше не нужен."""
+    from . import downloads as DL
+    dl = req.qs.get("dl")
+    if dl:
+        DL.consume(dl, kind, ref, fmt)
+        return None
+    sess = S.session(req.bearer_token())
+    S.require(sess, DL.KIND_RIGHT[kind])
+    return sess
 
 
 def prepare_sse(req):
@@ -166,25 +191,25 @@ def dispatch_api(req, routes):
     try:
         # --- метрики Prometheus (P6): эксплуатационная информация (logs.read)
         if path == "/metrics" and method == "GET":
-            _require_logs(req)
+            _auth_download(req, "metrics")
             from .metrics import render
             return Response(200, payload=render().encode("utf-8"),
                             ctype="text/plain; version=0.0.4; charset=utf-8")
         # --- журнал загрузки файлом: полный (пути, платформа) — logs.read
         if path == "/api/v1/boot-log/export" and method == "GET":
-            _require_logs(req)
             from .. import boot
             fmt = (req.qs.get("fmt") or "txt").lower()
             if fmt not in ("txt", "json"):
                 fmt = "txt"
+            _auth_download(req, "boot-log", fmt=fmt)
             data = boot.export(fmt).encode("utf-8")
             ctype = "application/json; charset=utf-8" if fmt == "json" else "text/plain; charset=utf-8"
             return Response(200, payload=data, ctype=ctype,
                             headers={"Content-Disposition": f'attachment; filename="boot-log.{fmt}"'})
         # --- экспорт журнала событий исследования
         if path == "/api/v1/logs/export" and method == "GET":
-            _require_logs(req)
             fmt = req.qs.get("fmt", "json")
+            _auth_download(req, "logs", ref=req.qs.get("research_id") or "", fmt=fmt)
             text = S.logs_export(req.qs.get("research_id"), fmt)
             ctype = {"json": "application/json; charset=utf-8",
                      "csv": "text/csv; charset=utf-8"}.get(fmt, "text/plain; charset=utf-8")
@@ -193,12 +218,12 @@ def dispatch_api(req, routes):
                                      f'attachment; filename="isheika-log.{fmt if fmt != "txt" else "txt"}"'})
         # --- выгрузка журнала действий файлом (ред. 1.4.0)
         if path == "/api/v1/journal/export" and method == "GET":
-            _require_logs(req)
             from .server import qs_int          # поздний импорт: без цикла
             q = req.qs
             fmt = (q.get("fmt") or "txt").lower()
             if fmt not in ("txt", "json", "csv"):
                 fmt = "txt"
+            _auth_download(req, "journal", fmt=fmt)
             text = S.journal_export(fmt, level=q.get("level"), kind=q.get("kind"),
                                     actor=q.get("actor"), source=q.get("source"),
                                     research_id=q.get("research_id"),
@@ -213,8 +238,7 @@ def dispatch_api(req, routes):
         # --- файлы отчётов
         mfile = re.match(r"^/api/v1/reports/([^/]+)/file$", path)
         if mfile and method == "GET":
-            sess = S.session(req.bearer_token())
-            S.require(sess, "research.read")
+            _auth_download(req, "report", ref=mfile.group(1), fmt=req.qs.get("fmt", "html"))
             fpath = S.report_file(mfile.group(1), req.qs.get("fmt", "html"))
             ctype = mimetypes.guess_type(fpath)[0] or "application/octet-stream"
             if fpath.endswith(".csv"):

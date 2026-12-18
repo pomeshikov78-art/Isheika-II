@@ -56,6 +56,11 @@ async def pipeline_middleware(request: Request, call_next):
     t0 = time.perf_counter()
     with telemetry.scope(request=rid, correlation=cid):
         response = await call_next(request)
+        # RM-21 (IS-23): заголовки безопасности — как в stdlib-транспорте.
+        response.headers.setdefault("Content-Security-Policy", D.SECURITY_CSP)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("X-Frame-Options", "DENY")
     D.journal_request(request.method, request.url.path, dict(request.query_params),
                       request.state.session, response.status_code, request.state.err_code,
                       (time.perf_counter() - t0) * 1000,
