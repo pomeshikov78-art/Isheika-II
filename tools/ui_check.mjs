@@ -23,8 +23,17 @@ const dom = await JSDOM.fromURL(BASE + '/', {
   runScripts: 'dangerously', resources: 'usable', virtualConsole: vc, pretendToBeVisual: true,
 });
 const {window} = dom;
-window.fetch = (input, init) => fetch(new URL(input, BASE), init);
-window.EventSource = class { constructor(u) { this.url = u; setTimeout(() => this.onopen && this.onopen(), 0); } close() {} };
+// RM-21: SSE читается fetch-стримингом; фиксируем обращения к потоку событий,
+// чтобы проверить заголовок Authorization и отсутствие токена в URL.
+window.__sseCalls = [];
+window.fetch = (input, init) => {
+  const url = new URL(input, BASE);
+  if (url.pathname.includes('/events/stream')) {
+    window.__sseCalls.push({ url: url.toString(), headers: (init && init.headers) || {} });
+  }
+  return fetch(url, init);
+};
+window.TextDecoder = TextDecoder;   // jsdom не предоставляет TextDecoder
 window.addEventListener('error', e => errors.push('window.error: ' + (e.error?.stack || e.message)));
 window.addEventListener('unhandledrejection', e => errors.push('unhandledrejection: ' + JSON.stringify(e.reason)));
 
@@ -41,6 +50,8 @@ await App.refreshSystem();
 await App.loadResearches(true);
 window.document.getElementById('login').hidden = true;
 window.document.getElementById('app').hidden = false;
+App.connectSSE();                    // RM-21: поток событий с заголовком Authorization
+await sleep(1200);
 
 // Экраны документов, дедупликации и графа связей требуют исследование С документами.
 // Самое свежее исследование может быть пустым (например, создано проверкой API),
@@ -494,6 +505,22 @@ try {
       ? true : 'основания не догружены: ' + txt.slice(0, 60);
   });
 } finally { App.get = origGet; }
+
+// RM-21 (IS-23): SSE без сессионного токена в URL — заголовок Authorization.
+t('SSE: поток запрошен с заголовком Authorization', () => {
+  const calls = window.__sseCalls || [];
+  if (!calls.length) return 'обращений к /events/stream не было';
+  const h = calls[calls.length - 1].headers || {};
+  const auth = h.Authorization || h.authorization || '';
+  return String(auth).startsWith('Bearer ') ? true : 'нет заголовка Authorization: ' + JSON.stringify(h).slice(0, 60);
+});
+t('SSE: URL потока без сессионного токена', () => {
+  const calls = window.__sseCalls || [];
+  if (!calls.length) return 'обращений к /events/stream не было';
+  return calls.every(c => !/[?&]token=/.test(c.url)) ? true : 'токен в URL: ' + calls[0].url.slice(0, 80);
+});
+t('SSE: соединение установлено (fetch-стриминг)', () =>
+  App.S.sseOk === true ? true : 'sseOk=false — поток не подключился');
 
 // RM-23/RM-05: экранирование HTML и безопасные схемы ссылок. Мутация esc/safeUrl
 // обязана делать набор красным (раньше поломка экранирования не ловилась).

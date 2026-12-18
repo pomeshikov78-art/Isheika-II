@@ -170,8 +170,12 @@ def _auth_download(req, kind: str, ref: str = "", fmt: str = ""):
 
 def prepare_sse(req):
     """Аутентификация SSE и подписка на события. Фильтр и потоковая выдача —
-    на стороне транспорта (stdlib: _sse; FastAPI: StreamingResponse)."""
-    S.session(req.qs.get("token"))
+    на стороне транспорта (stdlib: _sse; FastAPI: StreamingResponse).
+
+    RM-21: основной способ — заголовок Authorization (fetch-стриминг в UI);
+    ?token сохранён для обратной совместимости со старыми EventSource-клиентами.
+    bearer_token() читает заголовок, затем параметр token."""
+    S.session(req.bearer_token())
     from ..workflow import events
     return events.subscribe()
 

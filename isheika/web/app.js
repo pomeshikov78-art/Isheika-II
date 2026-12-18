@@ -555,15 +555,49 @@ const App = (() => {
   }
   function connectSSE() {
     if (S.sse) { S.sse.close(); S.sse = null; }
-    if (!S.token || typeof EventSource === 'undefined') return;
-    const es = new EventSource('/api/v1/events/stream?token=' + encodeURIComponent(S.token));
-    S.sse = es;
-    es.onopen = () => { S.sseOk = true; paintConn(); };
-    es.onerror = () => { S.sseOk = false; paintConn(); };
-    es.onmessage = ev => {
-      let data; try { data = JSON.parse(ev.data); } catch (e) { return; }
-      onEvent(data);
+    if (!S.token || typeof fetch !== 'function' || typeof AbortController === 'undefined') return;
+    // RM-21 (IS-23): SSE через fetch-стриминг с заголовком Authorization —
+    // сессионный токен больше не попадает в URL (история браузера, прокси,
+    // журналы доступа). EventSource не умеет заголовки, поэтому поток читается
+    // вручную; переподключение через 5 с заменяет встроенный retry EventSource.
+    const ctrl = new AbortController();
+    let retry = null;
+    S.sse = { close() { ctrl.abort(); if (retry) clearTimeout(retry); } };
+    const scheduleRetry = () => {
+      if (ctrl.signal.aborted || !S.token) return;
+      S.sseOk = false; paintConn();
+      retry = setTimeout(connectSSE, 5000);
     };
+    (async () => {
+      try {
+        const resp = await fetch('/api/v1/events/stream', {
+          headers: { 'Authorization': 'Bearer ' + S.token, 'Accept': 'text/event-stream' },
+          signal: ctrl.signal,
+        });
+        if (!resp.ok || !resp.body) throw new Error('HTTP ' + resp.status);
+        S.sseOk = true; paintConn();
+        const reader = resp.body.getReader();
+        const dec = new TextDecoder();
+        let buf = '';
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          let i;
+          while ((i = buf.indexOf('\n\n')) >= 0) {
+            const block = buf.slice(0, i); buf = buf.slice(i + 2);
+            const data = block.split('\n').filter(l => l.startsWith('data:'))
+              .map(l => l.slice(5).trim()).join('\n');
+            if (!data) continue;                     // комментарии ": connected" / keep-alive
+            let ev; try { ev = JSON.parse(data); } catch (e) { continue; }
+            onEvent(ev);
+          }
+        }
+        scheduleRetry();
+      } catch (e) {
+        if (!ctrl.signal.aborted) scheduleRetry();
+      }
+    })();
   }
   function onEvent(ev) {
     S.lastSync = new Date();
@@ -862,7 +896,7 @@ const App = (() => {
     tag, statusTag, kpi, card, alert: alertBox, kv, spinner, empty, denied, loading, fail, errorBlock,
     table, exportCSV, download, fileURL, toast, modal, closeModal, ctx, ctxObject,
     loadResearches, setResearch, researchBar, wireResearchBar, needResearch, runResearch,
-    go, render, refreshSystem, MENU, STATUS_RU, init, setTheme, logout, bootLogModal, reportClient,
+    go, render, refreshSystem, connectSSE, MENU, STATUS_RU, init, setTheme, logout, bootLogModal, reportClient,
     retry: () => { probeServer(); return render(); },
     flushJournal, journalQueueSize, probeServer, netState: NET,
     setHTML, stale, onCleanup,

@@ -376,6 +376,21 @@ def main() -> int:
     except Exception as e:
         sse_note = str(e)[:70]
     results.append((sse_ok, "GET events/stream (SSE)", 200 if sse_ok else 0, sse_note))
+    # RM-21: SSE с заголовком Authorization без токена в URL (fetch-стриминг UI)
+    sse_hdr_ok, sse_hdr_note = False, "нет данных"
+    try:
+        req = urllib.request.Request(args.base + "/api/v1/events/stream",
+                                     headers={"Authorization": "Bearer " + c.token})
+        with urllib.request.urlopen(req, timeout=8) as r:
+            t0 = time.time()
+            while time.time() - t0 < 3:
+                line = r.readline().decode("utf-8", "replace")
+                if line.startswith(":") or line.startswith("data:"):
+                    sse_hdr_ok, sse_hdr_note = True, line.strip()[:60]
+                    break
+    except Exception as e:
+        sse_hdr_note = str(e)[:70]
+    results.append((sse_hdr_ok, "GET events/stream (SSE, заголовок)", 200 if sse_hdr_ok else 0, sse_hdr_note))
 
     width = max([len(n) for _, n, _, _ in results] + [len(n) for n, _ in skipped])
     passed = 0
