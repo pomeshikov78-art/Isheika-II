@@ -110,7 +110,7 @@ reverse-proxy (`ProxyHeaderProvider`, RM-10), пароли хранятся ка
 
 ```bash
 python3 -m unittest discover -s tests -t .        # 409 автотестов ядра (офлайн, изолированная БД)
-python3 tools/api_check.py                        # 112–120 проверок API + RBAC (число зависит от роли)
+python3 tools/api_check.py                        # 116–124 проверки API + RBAC (зависит от роли и данных)
 python3 tools/api_check.py --login observer       # те же проверки с правами наблюдателя
 python3 tools/api_check.py --run                  # сквозной цикл: создание → 12 этапов → отчёт
 python3 tools/verify_connectors.py --json var/connector-health.json
@@ -126,7 +126,8 @@ node tools/pdf_check.mjs var/files/<rid>/report-<id>.pdf   # нужен pdfjs-di
 
 Последние прогоны (ред. 1.7.0, аудит + дорожная карта RM-01…RM-25): автотесты
 **409** (OK, 2 пропущены без необязательных зависимостей: адаптер FastAPI и AES-GCM-бэкенд
-PROD), API **112–120** проверок для каждой из 6 ролей — суммарно **706/706**,
+PROD), API **116–124** проверки для каждой из 6 ролей — суммарно **730/730**
+(число проверок зависит от роли и наполнения данных; замер после сквозного цикла),
 сквозной цикл `--run --wait 280` — **132/132**, интерфейс **114/114**,
 ресурсы интерфейса **10/10**, маршрутов **103**, миграции **0001…0014**,
 OpenAPI — **95 paths**; живые коннекторы — **12 активных из 24** (замер в среде аудита;
@@ -766,7 +767,7 @@ B поставлено в очередь (позиция 1) → **процесс
 | Набор | Результат |
 |---|---|
 | Полный набор unittest | **409** (OK, 2 skipped без FastAPI/cryptography) |
-| API по 6 ролям | **706/706** (admin 120, lead 120, analyst 118, expert 118, observer 112, auditor 118) |
+| API по 6 ролям | **730/730** (admin 124, lead 124, analyst 122, expert 122, observer 116, auditor 122) |
 | Сквозной цикл `--run --wait 280` | **132/132** |
 | Интерфейс `tools/ui_check.mjs` | **114/114** |
 | Ресурсы интерфейса | **10/10** |
