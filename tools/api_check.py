@@ -356,6 +356,11 @@ def main() -> int:
     anon = Client(args.base)
     ok, code, obj, _ = anon.call("GET", "/api/v1/researches", expect=401)
     results.append((code == 401, "GET researches без токена", code, "ожидается 401"))
+    # RM-15 (IS-18): эксплуатационные эндпоинты закрыты от анонима
+    ok, code, obj, _ = anon.call("GET", "/metrics", expect=401)
+    results.append((code == 401, "GET metrics без токена", code, "ожидается 401"))
+    ok, code, obj, _ = anon.call("GET", "/api/v1/boot-log/export?fmt=json", expect=401)
+    results.append((code == 401, "GET boot-log/export без токена", code, "ожидается 401"))
 
     # --- SSE
     sse_ok, sse_note = False, "нет данных"

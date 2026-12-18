@@ -482,6 +482,18 @@ try {
   });
 } finally { App.get = origGet; }
 
+// RM-23/RM-05: экранирование HTML и безопасные схемы ссылок. Мутация esc/safeUrl
+// обязана делать набор красным (раньше поломка экранирования не ловилась).
+t('безопасность: esc экранирует HTML-инъекцию', () => {
+  const out = App.esc('<img src=x onerror=alert(1)>"\'&');
+  return !/[<>"]/.test(out) && out.includes('&lt;img') ? true : 'esc не экранирует: ' + out.slice(0, 60);
+});
+t('безопасность: safeUrl отсекает javascript:/data:', () => {
+  return App.safeUrl('javascript:alert(1)') === '' && App.safeUrl('data:text/html,x') === ''
+    && App.safeUrl('https://example.org/x') === 'https://example.org/x'
+    ? true : 'safeUrl пропускает опасную схему';
+});
+
 console.log(extra.map(([ok, n, note]) => `${ok ? 'OK  ' : 'FAIL'} ${n.padEnd(40)} ${note}`).join('\n'));
 
 const total = routes.length + extra.length;

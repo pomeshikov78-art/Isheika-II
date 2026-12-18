@@ -1,0 +1,128 @@
+# RM-23 (IS-28): автоматический прогон всех проверок на каждый PR и push в main.
+# Сетевые проверки коннекторов нестабильны — вынесены в nightly job без блокировки.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 3 * * *"   # nightly: живые коннекторы
+
+jobs:
+  tests:
+    name: unittest (stdlib)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Полный набор тестов
+        run: |
+          set -o pipefail
+          python3 -m unittest discover -s tests -t . 2>&1 | tee unittest.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: unittest-log
+          path: unittest.log
+
+  api-check:
+    name: api_check (6 ролей + сквозной цикл + PDF)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Сервер в изолированном каталоге
+        run: |
+          mkdir -p "$RUNNER_TEMP/isheika-data"
+          ISHEIKA_DATA="$RUNNER_TEMP/isheika-data" nohup python3 run.py --port 8000 --host 127.0.0.1 > server.log 2>&1 &
+          for i in $(seq 1 90); do
+            if python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/system', timeout=2)" 2>/dev/null; then
+              echo "сервер готов"; break
+            fi
+            sleep 1
+          done
+          python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/system', timeout=5)"
+      - name: api_check по 6 ролям
+        run: |
+          rc=0
+          for role in admin lead analyst expert observer auditor; do
+            python3 tools/api_check.py --login "$role" > "apicheck-$role.log" 2>&1 || rc=1
+            tail -1 "apicheck-$role.log"
+          done
+          exit $rc
+      - name: Сквозной цикл (--run --wait 280)
+        run: |
+          set -o pipefail
+          python3 tools/api_check.py --run --wait 280 2>&1 | tee apicheck-run.log
+      - name: npm ci (pdfjs-dist для pdf_check)
+        run: npm ci
+      - name: pdf_check на свежем PDF-отчёте
+        run: |
+          pdf=$(ls -t "$RUNNER_TEMP"/isheika-data/files/*/report-*.pdf | head -1)
+          echo "PDF: $pdf"
+          node tools/pdf_check.mjs "$pdf" | tee pdfcheck.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: api-check-logs
+          path: |
+            server.log
+            apicheck-*.log
+            pdfcheck.log
+
+  ui-check:
+    name: ui_check (jsdom)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: npm ci
+      - name: Проверки интерфейса
+        run: |
+          set -o pipefail
+          node tools/ui_check.mjs 2>&1 | tee uicheck.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: uicheck-log
+          path: uicheck.log
+
+  npm-audit:
+    name: npm audit (порог 0 high)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: npm ci
+      - name: Аудит dev-зависимостей
+        run: npm audit --audit-level=high
+
+  connectors-nightly:
+    name: Живые коннекторы (nightly, не блокирует PR)
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Проверка коннекторов
+        run: python3 tools/verify_connectors.py --json connector-health.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: connector-health
+          path: connector-health.json
