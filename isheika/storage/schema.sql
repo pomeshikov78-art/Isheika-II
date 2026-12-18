@@ -361,6 +361,10 @@ CREATE TABLE IF NOT EXISTS search_results (
 );
 CREATE INDEX IF NOT EXISTS ix_search_results_score ON search_results(research_id, relevance_score DESC);
 CREATE INDEX IF NOT EXISTS ix_search_results_doc ON search_results(document_id, research_id);
+-- RM-25: оконный выбор последней оценки и агрегат вхождений списков
+CREATE INDEX IF NOT EXISTS ix_search_results_res_doc_created
+    ON search_results(research_id, document_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS ix_occurrences_res_doc ON content_occurrences(research_id, document_id);
 
 -- Представление «документы исследования»: логический документ + вхождения + оценка.
 -- Один логический документ = одна строка на исследование, сколько бы URL ни найдено.

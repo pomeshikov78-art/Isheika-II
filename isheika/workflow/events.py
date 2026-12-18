@@ -11,7 +11,7 @@ import threading
 from typing import Iterator
 
 from .. import telemetry
-from ..contracts import iso_now, new_id
+from ..contracts import CoreError, iso_now, new_id
 from ..storage import db
 
 _SUBSCRIBERS: list[queue.Queue] = []
@@ -79,9 +79,16 @@ def emit(event_type: str, *, research_id: str | None = None, job_id: str | None 
     return ev
 
 
+MAX_SSE_SUBSCRIBERS = 32
+
+
 def subscribe() -> queue.Queue:
+    """RM-20 (IS-22): число одновременных SSE-подписок ограничено; отказ — 429.
+    Значение покрывает несколько вкладок одного пользователя и малую группу."""
     q: queue.Queue = queue.Queue(maxsize=1000)
     with _LOCK:
+        if len(_SUBSCRIBERS) >= MAX_SSE_SUBSCRIBERS:
+            raise CoreError("E_RATE_LIMIT", "Слишком много одновременных SSE-подписок")
         _SUBSCRIBERS.append(q)
     return q
 

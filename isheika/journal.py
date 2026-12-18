@@ -398,6 +398,19 @@ def client_event(body: dict, *, peer: str = "", actor: str | None = None,
         raise CoreError("E_VALIDATION", "Ожидается объект события")
     now = time.time()
     with _LOCK:
+        # RM-20 (IS-22): бюджеты peer не накапливаются вечно — периодическая
+        # чистка истёкших записей и жёсткий предел размера структуры.
+        if len(_CLIENT_BUDGET) > 512:
+            for p in list(_CLIENT_BUDGET):
+                fresh = [t for t in _CLIENT_BUDGET[p] if now - t < 60]
+                if fresh:
+                    _CLIENT_BUDGET[p] = fresh
+                else:
+                    del _CLIENT_BUDGET[p]
+            if len(_CLIENT_BUDGET) > 4096:
+                oldest = sorted(_CLIENT_BUDGET, key=lambda p: max(_CLIENT_BUDGET[p]))
+                for p in oldest[:len(_CLIENT_BUDGET) - 4096]:
+                    del _CLIENT_BUDGET[p]
         bucket = [t for t in _CLIENT_BUDGET.get(peer, []) if now - t < 60]
         if len(bucket) >= SETTINGS.journal_client_rate:
             _CLIENT_BUDGET[peer] = bucket

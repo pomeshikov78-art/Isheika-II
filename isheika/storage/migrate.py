@@ -556,6 +556,15 @@ def migrate_0013_auth_sessions(conn) -> dict:
     return {"tables_created": ["auth_sessions"]}
 
 
+def migrate_0014_list_indexes(conn) -> dict:
+    """RM-25: индексы под оконный выбор последней оценки и агрегат вхождений."""
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_search_results_res_doc_created "
+                 "ON search_results(research_id, document_id, created_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_occurrences_res_doc "
+                 "ON content_occurrences(research_id, document_id)")
+    return {"indexes_created": ["ix_search_results_res_doc_created", "ix_occurrences_res_doc"]}
+
+
 MIGRATIONS = [("0002_tz_v11", migrate_0002), ("0003_observability", migrate_0003_observability),
               ("0004_ops", migrate_0004_ops), ("0005_boot_log", migrate_0005_boot_log),
               ("0006_journal", migrate_0006_journal),
@@ -565,7 +574,8 @@ MIGRATIONS = [("0002_tz_v11", migrate_0002), ("0003_observability", migrate_0003
               ("0010_source_accounting", migrate_0010_source_accounting),
               ("0011_durable_queue", migrate_0011_durable_queue),
               ("0012_audit_hardening", migrate_0012_audit_hardening),
-              ("0013_auth_sessions", migrate_0013_auth_sessions)]
+              ("0013_auth_sessions", migrate_0013_auth_sessions),
+              ("0014_list_indexes", migrate_0014_list_indexes)]
 
 
 def apply_all(conn) -> list[dict]:

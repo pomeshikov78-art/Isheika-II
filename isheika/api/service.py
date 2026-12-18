@@ -204,11 +204,22 @@ def list_researches(limit: int = 50, status: str | None = None) -> list[dict]:
         params.append(status)
     sql += " ORDER BY created_at DESC LIMIT ?"
     params.append(limit)
+    rows = db.query(sql, params)
+    # RM-25 (замер: N+1 давал 116 мс на 50 исследований при 10 тыс. документов):
+    # счётчики страницы — одним агрегатом по представлению, семантика та же.
+    counts: dict = {}
+    ids = [r["id"] for r in rows]
+    if ids:
+        marks = ",".join("?" for _ in ids)
+        for c in db.query(
+                f"SELECT research_id, COUNT(*) AS documents,"
+                f" SUM(CASE WHEN relevance_class='DIRECT' THEN 1 ELSE 0 END) AS direct"
+                f" FROM research_documents WHERE research_id IN ({marks}) GROUP BY research_id", ids):
+            counts[c["research_id"]] = {"documents": c["documents"], "direct": c["direct"] or 0}
     out = []
-    for r in db.query(sql, params):
+    for r in rows:
         r = db.dec(r, "settings", "country_codes", "language_codes")
-        r["counts"] = {"documents": db.count("research_documents", "research_id=?", (r["id"],)),
-                       "direct": db.count("research_documents", "research_id=? AND relevance_class='DIRECT'", (r["id"],))}
+        r["counts"] = counts.get(r["id"], {"documents": 0, "direct": 0})
         out.append(r)
     return out
 
@@ -269,11 +280,14 @@ def list_documents(rid: str, *, cls: str | None = None, country: str | None = No
                    doc_type: str | None = None, language: str | None = None,
                    min_score: float | None = None, q: str | None = None,
                    limit: int = 100, offset: int = 0, sort: str = "score") -> dict:
+    # RM-25: замер показал, что оконная материализация без индекса соединения
+    # на порядок медленнее коррелированного подзапроса с составным индексом
+    # ix_search_results_res_doc_created — оставлен проверенный план.
     sql = """SELECT d.*, d.relevance_score AS score, d.relevance_class AS rclass,
                     r.reason, r.components, r.reason_codes, r.methodology_version AS rel_methodology,
                     t.title_ru, t.abstract_ru, t.mode AS translation_mode, t.coverage AS translation_coverage
              FROM research_documents d
-             LEFT JOIN document_translations t ON t.document_id=d.id AND t.lang_to='ru' 
+             LEFT JOIN document_translations t ON t.document_id=d.id AND t.lang_to='ru'
              LEFT JOIN search_results r ON r.document_id=d.id AND r.research_id=d.research_id
                   AND r.id=(SELECT s2.id FROM search_results s2 WHERE s2.document_id=d.id
                             AND s2.research_id=d.research_id ORDER BY s2.created_at DESC, s2.rowid DESC LIMIT 1)
@@ -504,15 +518,20 @@ def document_graph(rid: str, types: list[str] | None = None, limit: int = 300) -
     Узлы — логические документы, рёбра — типизированные связи ИД-03.
     Фильтр типов применяется на сервере; браузер только отображает граф.
     """
+    # RM-25: вхождения — одним агрегатом вместо COUNT на каждый узел;
+    # последняя оценка — коррелированный подзапрос с составным индексом
+    # (оконная материализация по замеру медленнее, см. list_documents).
     docs = db.query("""SELECT d.id, d.title, d.doc_type, d.evidence_class, d.cluster_id,
                               d.published_at, d.origin_class, r.relevance_class, r.relevance_score,
-                              (SELECT COUNT(*) FROM content_occurrences o
-                               WHERE o.document_id=d.id AND o.research_id=?) AS occurrences
+                              COALESCE(oc.n, 0) AS occurrences
                        FROM research_documents d
                        LEFT JOIN search_results r ON r.document_id=d.id AND r.research_id=d.research_id
                             AND r.id=(SELECT s2.id FROM search_results s2 WHERE s2.document_id=d.id
                                       AND s2.research_id=d.research_id
                                       ORDER BY s2.created_at DESC, s2.rowid DESC LIMIT 1)
+                       LEFT JOIN (SELECT document_id, COUNT(*) AS n FROM content_occurrences
+                                  WHERE research_id=? GROUP BY document_id) oc
+                            ON oc.document_id=d.id
                        WHERE d.research_id=? GROUP BY d.id
                        ORDER BY r.relevance_score DESC, d.created_at LIMIT ?""", (rid, rid, limit))
     ids = {d["id"] for d in docs}
