@@ -119,6 +119,7 @@ node tools/ui_check.mjs                           # 114 проверок инт�
 python3 tools/build_exe.py --verify-launch --verify-wine --verify-tests   # сборка .exe + проверки
 python3 tools/build_exe.py --verify-linux         # проверка образа без wine (системный Python)
 node tools/pdf_check.mjs var/files/<rid>/report-<id>.pdf   # нужен pdfjs-dist
+python3 tools/load_check.py --requests 200 --concurrency 16 --sse 8   # дымовая нагрузка
 ```
 
 `tools/ui_check.mjs` и `tools/pdf_check.mjs` — **dev-инструменты**, в рантайме не используются:
