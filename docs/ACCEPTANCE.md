@@ -1385,7 +1385,7 @@ sha256 `14350f48b867535c27610b716ae9dd5e95a12bc2ef48e2fd511f224af8390b8d`).
 
 | Набор | Результат |
 |---|---|
-| Полный набор unittest | **414** (OK, 2 skipped: FastAPI-адаптер без fastapi, AES-GCM без cryptography) |
+| Полный набор unittest | **419** (OK, 2 skipped: FastAPI-адаптер без fastapi, AES-GCM без cryptography) |
 | API по 6 ролям | **736/736** (admin 125, lead 125, analyst 123, expert 123, observer 117, auditor 123; число проверок зависит от наполнения данных) |
 | Сквозной цикл `--run --wait 280` | **137/137** (число проверок зависит от наполнения данных) |
 | Интерфейс | **117/117** |

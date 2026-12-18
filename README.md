@@ -109,7 +109,7 @@ reverse-proxy (`ProxyHeaderProvider`, RM-10), пароли хранятся ка
 ## 2. Проверки и инструменты
 
 ```bash
-python3 -m unittest discover -s tests -t .        # 414 автотестов ядра (офлайн, изолированная БД)
+python3 -m unittest discover -s tests -t .        # 419 автотестов ядра (офлайн, изолированная БД)
 python3 tools/api_check.py                        # 117–125 проверок API + RBAC (зависит от роли и данных)
 python3 tools/api_check.py --login observer       # те же проверки с правами наблюдателя
 python3 tools/api_check.py --run                  # сквозной цикл: создание → 12 этапов → отчёт
@@ -126,7 +126,7 @@ python3 tools/load_check.py --requests 200 --concurrency 16 --sse 8   # дымо
 `npm install jsdom pdfjs-dist` (см. `requirements-optional.txt`).
 
 Последние прогоны (ред. 1.7.0, аудит + дорожная карта RM-01…RM-25): автотесты
-**414** (OK, 2 пропущены без необязательных зависимостей: адаптер FastAPI и AES-GCM-бэкенд
+**419** (OK, 2 пропущены без необязательных зависимостей: адаптер FastAPI и AES-GCM-бэкенд
 PROD), API **117–125** проверок для каждой из 6 ролей — суммарно **736/736**
 (число проверок зависит от роли и наполнения данных; замер после сквозного цикла),
 сквозной цикл `--run --wait 280` — **137/137** (число проверок зависит от наполнения данных), интерфейс **117/117**,
@@ -370,7 +370,7 @@ isheika/
 │                              screens_registry.js, screens_v11.js, screens_ops.js,
 │                              screens_journal.js
 ├── registry/                  (данные перечня — вне пакета)
-├── tests/                     409 автотестов
+├── tests/                     419 автотестов
 ├── tools/                     parse_registry, smoke, api_check, verify_connectors, ui_check, pdf_check, build_exe
 ├── docs/                      REGISTRY_NOTES.md, ACCEPTANCE.md, RECOVERY.md
 ├── ARCHITECTURE.md  ROADMAP.md  requirements-optional.txt
@@ -768,7 +768,7 @@ B поставлено в очередь (позиция 1) → **процесс
 
 | Набор | Результат |
 |---|---|
-| Полный набор unittest | **414** (OK, 2 skipped без FastAPI/cryptography) |
+| Полный набор unittest | **419** (OK, 2 skipped без FastAPI/cryptography) |
 | API по 6 ролям | **736/736** (admin 125, lead 125, analyst 123, expert 123, observer 117, auditor 123) |
 | Сквозной цикл `--run --wait 280` | **137/137** (число проверок зависит от наполнения данных) |
 | Интерфейс `tools/ui_check.mjs` | **117/117** |
