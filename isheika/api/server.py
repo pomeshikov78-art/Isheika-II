@@ -23,6 +23,8 @@ from .. import telemetry
 from ..workflow import events
 from . import service as S
 from .validate import body_int, body_enum, qs_float
+from . import dispatch as D
+from .dispatch import PUBLIC_PATHS   # реэкспорт: прежнее место импорта сохранено
 
 ROUTES: list[tuple[str, str, callable]] = []
 
@@ -37,7 +39,15 @@ def route(method: str, pattern: str):
 # ------------------------------------------------------------------ auth / system
 @route("POST", r"/api/v1/auth/login")
 def r_login(req, m, body):
-    return S.login(body.get("login", ""), body.get("password", ""))
+    return S.login(body.get("login", ""), body.get("password", ""),
+                   peer=req.client_address[0] if getattr(req, "client_address", None) else "",
+                   headers=req.headers)
+
+
+@route("POST", r"/api/v1/auth/logout")
+def r_logout(req, m, body):
+    """RM-10 (IS-12): выход отзывает токен; повторное использование — 401."""
+    return S.logout(req.bearer_token())
 
 
 @route("GET", r"/api/v1/auth/me")
@@ -769,8 +779,6 @@ def static_target(path: str) -> str | None:
     return rel
 
 
-PUBLIC_PATHS = {"/api/v1/auth/login", "/api/v1/system", "/api/v1/countries", "/api/v1/boot-log",
-                "/api/v1/journal/client"}
 
 
 def qs_int(req, name: str, default: int, *, lo: int | None = None, hi: int | None = None) -> int:
@@ -841,11 +849,7 @@ class Handler(BaseHTTPRequestHandler):
             e = err.error
             e.request_id = getattr(self, "request_id", None)
             self._err_code = e.code
-            mapping = {"E_AUTH": 401, "E_FORBIDDEN": 403, "E_NOT_FOUND": 404, "E_VALIDATION": 422,
-                       "E_STATE": 409, "E_QUOTA": 429, "E_RATE_LIMIT": 429, "E_POLICY": 403,
-                       "E_ROBOTS": 403, "E_SCHEMA": 502, "E_PROVIDER": 502, "E_NETWORK": 503,
-                       "E_INTERNAL": 500, "E_GONE": 410}
-            self._json(mapping.get(e.code, code), {"error": e.to_dict()})
+            self._json(D.ERROR_HTTP.get(e.code, code), {"error": e.to_dict()})
         else:
             # Непредвиденное исключение — это дефект: полный traceback сохраняется
             # в журнале действий (ред. 1.4.0) и находится по подписи, а клиенту
@@ -890,34 +894,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._journal_request(method, (time.perf_counter() - t0) * 1000)
 
     def _journal_request(self, method: str, duration_ms: float):
-        """Одна запись журнала на обращение к API (статика — только при отказе)."""
-        try:
-            from .. import journal
-            path = self._path or ""
-            status = self._resp_status or 0
-            is_api = path.startswith("/api/") or path == "/metrics"
-            if not is_api and status < 400:
-                return
-            sess = getattr(self, "session", None) or {}
-            level = ("error" if status >= 500 else "warn" if status >= 400 else
-                     "info" if method != "GET" else "debug")
-            qs = dict(getattr(self, "qs", {}) or {})
-            rid = qs.pop("research_id", None)
-            # путь с идентификаторами сводится к шаблону — иначе действия не группируются
-            template = re.sub(r"/(?:res|doc|rep|job|req|aud|ev|rel|bkp|alr|jrn|cid)-[0-9a-zA-Z-]+",
-                              "/{id}", path)
-            template = re.sub(r"/[0-9a-f]{8}-[0-9a-f-]{20,}", "/{id}", template)
-            journal.record(level, "api", f"{method} {template}",
-                           message=(self._err_code or "") + (f" HTTP {status}" if status >= 400 else ""),
-                           actor=sess.get("login"), role=sess.get("role"),
-                           outcome="fail" if status >= 400 else "ok",
-                           http_status=status or None, duration_ms=duration_ms,
-                           research_id=rid, error_code=self._err_code,
-                           detail={"path": path, "query": qs,
-                                   "peer": self.client_address[0] if getattr(self, "client_address", None) else "",
-                                   "user_agent": self.headers.get("User-Agent", "")[:200]})
-        except Exception:
-            pass
+        """Одна запись журнала на обращение — общая функция конвейера (RM-08)."""
+        D.journal_request(method, self._path, getattr(self, "qs", {}) or {},
+                          getattr(self, "session", None), self._resp_status, self._err_code,
+                          duration_ms,
+                          peer=self.client_address[0] if getattr(self, "client_address", None) else "",
+                          user_agent=self.headers.get("User-Agent", ""))
 
     def _dispatch(self, method: str):
         parsed = urllib.parse.urlparse(self.path)
@@ -947,93 +929,21 @@ class Handler(BaseHTTPRequestHandler):
                 body = json.loads(raw.decode("utf-8"))
             except Exception:
                 body = {}
-        # --- метрики Prometheus (P6)
-        if path == "/metrics" and method == "GET":
-            # RM-15 (IS-18): метрики — эксплуатационная информация (logs.read)
-            try:
-                auth = self.headers.get("Authorization") or ""
-                token = auth[7:] if auth.startswith("Bearer ") else self.qs.get("token")
-                S.require(S.session(token), "logs.read")
-            except CoreError as e:
-                return self._err(e)
-            from .metrics import render
-            return self._send(200, render().encode("utf-8"), "text/plain; version=0.0.4; charset=utf-8")
-        # --- журнал загрузки (выгрузка файлом, без аутентификации)
-        if path == "/api/v1/boot-log/export" and method == "GET":
-            # RM-15 (IS-18): полный журнал загрузки (пути, платформа) — logs.read
-            try:
-                auth = self.headers.get("Authorization") or ""
-                token = auth[7:] if auth.startswith("Bearer ") else self.qs.get("token")
-                S.require(S.session(token), "logs.read")
-            except CoreError as e:
-                return self._err(e)
-            from .. import boot
-            fmt = (self.qs.get("fmt") or "txt").lower()
-            if fmt not in ("txt", "json"):
-                fmt = "txt"
-            data = boot.export(fmt).encode("utf-8")
-            ctype = "application/json; charset=utf-8" if fmt == "json" else "text/plain; charset=utf-8"
-            return self._send(200, data, ctype,
-                              {"Content-Disposition": f'attachment; filename="boot-log.{fmt}"'})
-        # --- SSE
+        # --- SSE: потоковая выдача остаётся транспортной (RM-08)
         if path == "/api/v1/events/stream" and method == "GET":
             return self._sse()
-        # --- файлы отчётов
-        mfile = re.match(r"^/api/v1/reports/([^/]+)/file$", path)
-        if mfile and method == "GET":
-            return self._report_file(mfile.group(1))
-        # --- экспорт журнала
-        if path == "/api/v1/logs/export" and method == "GET":
-            return self._logs_export()
-        # --- выгрузка журнала действий файлом (ред. 1.4.0)
-        if path == "/api/v1/journal/export" and method == "GET":
-            return self._journal_export()
-        # --- API
-        if path.startswith("/api/"):
-            for meth, pat, fn in ROUTES:
-                if meth != method:
-                    continue
-                m = pat.match(path)
-                if not m:
-                    continue
-                try:
-                    self.session = None
-                    if path not in PUBLIC_PATHS:
-                        auth = self.headers.get("Authorization") or ""
-                        token = auth[7:] if auth.startswith("Bearer ") else self.qs.get("token")
-                        self.session = S.session(token)
-                    # ИД-22: идемпотентность изменяющих запросов. Клиент повторяет
-                    # POST с ключом после сетевого сбоя — повтор не должен создавать
-                    # второй объект: возвращаем сохранённый ответ.
-                    idem = self.headers.get("Idempotency-Key") if method in ("POST", "DELETE") else None
-                    sess = self.session if isinstance(self.session, dict) else {}
-                    actor = sess.get("login") or sess.get("user_id") or ""
-                    route_key = f"{method} {path}"
-                    # RM-06 (IS-07): ключ резервируется ДО обработчика в одной
-                    # транзакции — параллельный повтор не создаёт второй объект.
-                    reserved = False
-                    if idem:
-                        from . import idempotency as IDEM
-                        saved = IDEM.reserve(idem, actor=actor, route=route_key, body=body)
-                        if saved is not None:
-                            return self._json(200, saved, {"Idempotency-Replayed": "true"})
-                        reserved = True
-                    try:
-                        result = fn(self, m, body)
-                    except Exception:
-                        if reserved:
-                            from . import idempotency as IDEM
-                            IDEM.release(idem)
-                        raise
-                    if idem:
-                        from . import idempotency as IDEM
-                        IDEM.complete(idem, response=result)
-                    return self._json(200, result)
-                except CoreError as e:
-                    return self._err(e)
-                except Exception as e:  # noqa: BLE001
-                    return self._err(e)
-            return self._json(404, {"error": {"code": "E_NOT_FOUND", "message": f"Маршрут не найден: {method} {path}"}})
+        # --- API и эксплуатационные эндпоинты — общий конвейер (RM-08, IS-09):
+        # аутентификация → RBAC → идемпотентность → обработчик → карта ошибок.
+        if path.startswith("/api/") or path == "/metrics":
+            req = D.Request(method, path, self.qs, dict(self.headers.items()), body,
+                            peer=self.client_address[0], request_id=self.request_id,
+                            correlation_id=self.correlation_id)
+            resp = D.dispatch_api(req, ROUTES)
+            self.session = req.session
+            self._err_code = resp.error_code
+            if resp.payload is not None:
+                return self._send(resp.status, resp.payload, resp.ctype, resp.headers)
+            return self._json(resp.status, resp.json_body, resp.headers)
         # --- статика UI
         return self._static(path)
 
@@ -1051,9 +961,11 @@ class Handler(BaseHTTPRequestHandler):
 
     # -------------------------------------------------- special responses
     def _sse(self):
-        token = self.qs.get("token")
+        req = D.Request("GET", "/api/v1/events/stream", self.qs, dict(self.headers.items()),
+                        peer=self.client_address[0], request_id=getattr(self, "request_id", ""),
+                        correlation_id=getattr(self, "correlation_id", ""))
         try:
-            S.session(token)
+            q = D.prepare_sse(req)
         except CoreError as e:
             return self._err(e)
         self.send_response(200)
@@ -1062,13 +974,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Connection", "keep-alive")
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
-        q = events.subscribe()
         try:
             self.wfile.write(b": connected\n\n")
             self.wfile.flush()
+            rid = self.qs.get("research_id")
             for chunk in events.stream(q):
-                rid = self.qs.get("research_id")
-                if rid and '"research_id": "' + rid not in chunk and '"research_id": null' not in chunk:
+                if not D.sse_chunk_allowed(chunk, rid):
                     continue
                 self.wfile.write(chunk.encode("utf-8"))
                 self.wfile.flush()
@@ -1076,61 +987,6 @@ class Handler(BaseHTTPRequestHandler):
             pass
         finally:
             events.unsubscribe(q)
-
-    def _report_file(self, report_id: str):
-        try:
-            auth = self.headers.get("Authorization") or ""
-            token = auth[7:] if auth.startswith("Bearer ") else self.qs.get("token")
-            sess = S.session(token)
-            S.require(sess, "research.read")
-            path = S.report_file(report_id, self.qs.get("fmt", "html"))
-        except CoreError as e:
-            return self._err(e)
-        ctype = mimetypes.guess_type(path)[0] or "application/octet-stream"
-        if path.endswith(".csv"):
-            ctype = "text/csv; charset=utf-8"
-        with open(path, "rb") as f:
-            data = f.read()
-        self._send(200, data, ctype, {"Content-Disposition": f'inline; filename="{os.path.basename(path)}"'})
-
-    def _journal_export(self):
-        """Выгрузка журнала действий: TXT / JSON / CSV с теми же фильтрами, что и экран."""
-        try:
-            auth = self.headers.get("Authorization") or ""
-            token = auth[7:] if auth.startswith("Bearer ") else self.qs.get("token")
-            sess = S.session(token)
-            S.require(sess, "logs.read")
-            q = self.qs
-            fmt = (q.get("fmt") or "txt").lower()
-            if fmt not in ("txt", "json", "csv"):
-                fmt = "txt"
-            text = S.journal_export(fmt, level=q.get("level"), kind=q.get("kind"),
-                                    actor=q.get("actor"), source=q.get("source"),
-                                    research_id=q.get("research_id"),
-                                    correlation_id=q.get("cid"), q=q.get("q"),
-                                    since=q.get("since"), until=q.get("until"),
-                                    fingerprint_=q.get("fingerprint"),
-                                    limit=qs_int(self, "limit", 5000, hi=50_000))
-        except CoreError as e:
-            return self._err(e)
-        ctype = {"json": "application/json; charset=utf-8",
-                 "csv": "text/csv; charset=utf-8"}.get(fmt, "text/plain; charset=utf-8")
-        return self._send(200, text.encode("utf-8"), ctype,
-                          {"Content-Disposition": f'attachment; filename="journal.{fmt}"'})
-
-    def _logs_export(self):
-        try:
-            auth = self.headers.get("Authorization") or ""
-            token = auth[7:] if auth.startswith("Bearer ") else self.qs.get("token")
-            sess = S.session(token)
-            S.require(sess, "logs.read")
-            fmt = self.qs.get("fmt", "json")
-            text = S.logs_export(self.qs.get("research_id"), fmt)
-        except CoreError as e:
-            return self._err(e)
-        ctype = {"json": "application/json; charset=utf-8", "csv": "text/csv; charset=utf-8"}.get(fmt, "text/plain; charset=utf-8")
-        self._send(200, text.encode("utf-8"), ctype,
-                   {"Content-Disposition": f'attachment; filename="isheika-log.{fmt if fmt != "txt" else "txt"}"'})
 
     def _static(self, path: str):
         rel = static_target(path)
@@ -1254,6 +1110,8 @@ def start_slo_scheduler(interval: int | None = None) -> "threading.Thread | None
         while True:
             try:
                 slo.tick()
+                from . import auth as _auth
+                _auth.prune_sessions()
             except Exception as exc:  # noqa: BLE001
                 try:
                     journal.error(exc, "system", "slo.tick", source="scheduler",
@@ -1291,6 +1149,11 @@ def main(*, open_browser: bool = False, port_auto: bool = False) -> int:
         print(f"Запуск невозможен: {exc.error.message}", flush=True)
         print(f"Каталог данных: {_DATA_DIR}", flush=True)
         return 1
+    # RM-09 (IS-10): демо-состояние материализуется при первом запуске;
+    # var/ — runtime-каталог и не версионируется, эталон — demo/isheika-demo.db.
+    from ..storage import seed as _seed
+    if _seed.ensure_demo_db(SETTINGS.db_path):
+        print("Демо-состояние создано из эталона demo/isheika-demo.db", flush=True)
     httpd = serve_auto(port=SETTINGS.port, port_auto=port_auto)
     start_slo_scheduler()
     # ИД-49: очередь ожидания переживает перезапуск — восстанавливаем и запускаем

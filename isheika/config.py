@@ -67,6 +67,9 @@ class Settings:
     auto_resume_interrupted: bool = False
     user_agent: str = "IsheikaNTR-AI/0.1 (open scientific and technical intelligence; contact: unset)"
     contact_email: str = ""                    # для polite pool Crossref / Unpaywall
+    # RM-10: доверенный заголовок reverse-proxy (PILOT/PROD); секрет не раскрывается в API
+    auth_proxy_header: str = ""
+    auth_proxy_secret: str = ""
     # --- лимиты исследования
     max_docs_per_source: int = 25
     max_docs_per_research: int = 400
@@ -167,9 +170,10 @@ class Settings:
     def public_dict(self) -> dict:
         """То, что можно отдать в UI. Пути к секретам не раскрываются."""
         d = asdict(self)
-        for k in ("secrets_path", "db_path"):
+        for k in ("secrets_path", "db_path", "auth_proxy_secret"):
             d.pop(k, None)
         d["secrets_configured"] = os.path.exists(self.secrets_path)
+        d["auth_proxy_configured"] = bool(self.auth_proxy_header and self.auth_proxy_secret)
         return d
 
 

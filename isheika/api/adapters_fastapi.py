@@ -1,6 +1,11 @@
 """Адаптер FastAPI (промышленный транспорт по ТЗ-05 §9.2).
 
-Сервисный слой не меняется: маршруты берутся из таблицы ROUTES stdlib-сервера.
+RM-08 (IS-09): адаптер — тонкая обёртка над общим конвейером
+isheika/api/dispatch.py: аутентификация, RBAC, идемпотентность, карта
+ошибок и журнал действий совпадают со stdlib-транспортом один в один.
+Здесь остаются только транспортные обязанности: разбор HTTP, маршруты
+FastAPI, потоковая выдача SSE и статика.
+
 Запуск (после установки зависимостей из requirements-optional.txt):
 
     uvicorn isheika.api.adapters_fastapi:app --host 0.0.0.0 --port 8000
@@ -13,96 +18,174 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 
 try:
-    from fastapi import FastAPI, Request, Response
-    from fastapi.responses import JSONResponse, StreamingResponse, FileResponse
+    from fastapi import FastAPI, Request
+    from fastapi.responses import JSONResponse, Response, StreamingResponse, FileResponse
     from fastapi.staticfiles import StaticFiles
 except ImportError as e:  # pragma: no cover
     raise SystemExit("FastAPI не установлен. Установите зависимости: pip install -r requirements-optional.txt") from e
 
 from ..config import SETTINGS, WEB_DIR
-from ..contracts import CoreError
+from ..contracts import CoreError, new_id
 from ..storage import db
 from ..registry import loader
 from ..workflow import events, pipeline  # noqa: F401
+from .. import telemetry
+from . import dispatch as D
 from . import service as S
-from .server import ROUTES, PUBLIC_PATHS
+from .server import ROUTES
+from .. import __version__
 
 db.init_db()
 loader.seed_all()
-from .. import __version__
 
 app = FastAPI(title="ИЩЕЙКА НТР AI", version=__version__)
 
 
 @app.middleware("http")
-async def audit_middleware(request: Request, call_next):
-    response = await call_next(request)
+async def pipeline_middleware(request: Request, call_next):
+    """Трассировка и журнал действий — те же функции конвейера, что у stdlib."""
+    rid = telemetry.sanitize(request.headers.get("x-request-id")) or new_id("req-")
+    cid = telemetry.sanitize(request.headers.get("x-correlation-id")) or rid
+    request.state.request_id = rid
+    request.state.correlation_id = cid
+    request.state.session = None
+    request.state.err_code = None
+    t0 = time.perf_counter()
+    with telemetry.scope(request=rid, correlation=cid):
+        response = await call_next(request)
+    D.journal_request(request.method, request.url.path, dict(request.query_params),
+                      request.state.session, response.status_code, request.state.err_code,
+                      (time.perf_counter() - t0) * 1000,
+                      peer=request.client.host if request.client else "",
+                      user_agent=request.headers.get("user-agent", ""))
+    response.headers["X-Request-ID"] = rid
+    response.headers["X-Correlation-ID"] = cid
+    response.headers.setdefault("Cache-Control", "no-store")
     return response
+
+
+async def _read_body(request: Request):
+    """Тело запроса с тем же лимитом, что у stdlib-транспорта (RM-11)."""
+    raw = await request.body()
+    if len(raw) > SETTINGS.max_request_bytes:
+        return None, D.Response(413, json_body={"error": {
+            "code": "E_VALIDATION",
+            "message": f"Тело запроса больше лимита {SETTINGS.max_request_bytes} байт"}})
+    body = {}
+    if raw:
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except Exception:
+            body = {}
+    return body, None
+
+
+def _build_req(request: Request, body) -> D.Request:
+    return D.Request(request.method, request.url.path, dict(request.query_params),
+                     dict(request.headers), body,
+                     peer=request.client.host if request.client else "",
+                     request_id=request.state.request_id,
+                     correlation_id=request.state.correlation_id)
+
+
+def _render(resp: D.Response):
+    if resp.payload is not None:
+        return Response(content=resp.payload, status_code=resp.status,
+                        media_type=resp.ctype, headers=resp.headers)
+    return JSONResponse(resp.json_body, status_code=resp.status, headers=resp.headers)
 
 
 def _make_handler(fn, pattern):
     async def handler(request: Request):
-        body = {}
-        if request.method in ("POST", "PUT", "PATCH"):
-            try:
-                body = await request.json()
-            except Exception:
-                body = {}
-        path = request.url.path
-        m = pattern.match(path)
-
-        class Req:
-            pass
-
-        req = Req()
-        req.qs = dict(request.query_params)
-        try:
-            if path not in PUBLIC_PATHS:
-                auth = request.headers.get("authorization", "")
-                token = auth[7:] if auth.startswith("Bearer ") else req.qs.get("token")
-                req.session = S.session(token)
-            else:
-                req.session = None
-            result = fn(req, m, body)
-            return JSONResponse(json.loads(json.dumps(result, ensure_ascii=False, default=str)))
-        except CoreError as e:
-            code = {"E_AUTH": 401, "E_FORBIDDEN": 403, "E_NOT_FOUND": 404, "E_VALIDATION": 422,
-                    "E_POLICY": 403, "E_QUOTA": 429, "E_RATE_LIMIT": 429}.get(e.error.code, 400)
-            return JSONResponse({"error": e.error.to_dict()}, status_code=code)
-
+        body, err = await _read_body(request)
+        if err is not None:
+            request.state.err_code = "E_VALIDATION"
+            return _render(err)
+        req = _build_req(request, body)
+        resp = D.dispatch_api(req, ROUTES)
+        request.state.session = req.session
+        request.state.err_code = resp.error_code
+        return _render(resp)
     return handler
 
 
-for method, pattern, fn in ROUTES:
-    # преобразование regexp-маршрутов в синтаксис FastAPI
+def _fastapi_path(pattern: str) -> str:
+    """regexp-маршрут stdlib → синтаксис FastAPI; группы получают имена argN.
+    Совпадение и группы проверяет конвейер тем же исходным шаблоном."""
     path = pattern.pattern.strip("^$")
-    path = re.sub(r"\(\[\^/\]\+\)", "{arg}", path)
-    app.add_api_route(path, _make_handler(fn, pattern), methods=[method])
+    n = 0
+
+    def sub(_m):
+        nonlocal n
+        name = f"{{arg{n}}}"
+        n += 1
+        return name
+
+    return re.sub(r"\(\[\^/\]\+\)", sub, path)
 
 
-@app.get("/api/v1/events/stream")
-async def sse(request: Request, token: str | None = None, research_id: str | None = None):
-    S.session(token)
-    q = events.subscribe()
+for _method, _pattern, _fn in ROUTES:
+    app.add_api_route(_fastapi_path(_pattern.pattern), _make_handler(_fn, _pattern),
+                      methods=[_method])
 
-    def gen():
-        try:
-            for chunk in events.stream(q):
-                yield chunk
-        finally:
-            events.unsubscribe(q)
 
-    return StreamingResponse(gen(), media_type="text/event-stream")
+# --- эксплуатационные эндпоинты конвейера (вне таблицы ROUTES)
+def _special_handler():
+    async def handler(request: Request):
+        body, err = await _read_body(request)
+        if err is not None:
+            request.state.err_code = "E_VALIDATION"
+            return _render(err)
+        req = _build_req(request, body)
+        resp = D.dispatch_api(req, ROUTES)
+        request.state.session = req.session
+        request.state.err_code = resp.error_code
+        return _render(resp)
+    return handler
+
+
+for _path in ("/metrics", "/api/v1/boot-log/export", "/api/v1/logs/export",
+              "/api/v1/journal/export"):
+    app.add_api_route(_path, _special_handler(), methods=["GET"])
 
 
 @app.get("/api/v1/reports/{report_id}/file")
-async def report_file(report_id: str, fmt: str = "html", token: str | None = None):
-    sess = S.session(token)
-    S.require(sess, "research.read")
-    path = S.report_file(report_id, fmt)
-    return FileResponse(path, filename=os.path.basename(path))
+async def report_file(request: Request, report_id: str, fmt: str = "html"):
+    req = _build_req(request, {})
+    resp = D.dispatch_api(req, ROUTES)
+    request.state.session = req.session
+    request.state.err_code = resp.error_code
+    if resp.payload is None:
+        return _render(resp)
+    return Response(content=resp.payload, status_code=resp.status, media_type=resp.ctype,
+                    headers=resp.headers)
+
+
+@app.get("/api/v1/events/stream")
+async def sse(request: Request):
+    req = _build_req(request, {})
+    try:
+        q = D.prepare_sse(req)
+    except CoreError as e:
+        resp = D.error_response(e, req.request_id, method="GET", path=req.path)
+        request.state.err_code = resp.error_code
+        return _render(resp)
+    rid = req.qs.get("research_id")
+
+    def gen():
+        try:
+            yield ": connected\n\n"
+            for chunk in events.stream(q):
+                if D.sse_chunk_allowed(chunk, rid):
+                    yield chunk
+        finally:
+            events.unsubscribe(q)
+
+    return StreamingResponse(gen(), media_type="text/event-stream; charset=utf-8",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 if os.path.isdir(WEB_DIR):

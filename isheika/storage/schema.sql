@@ -1036,6 +1036,18 @@ CREATE TABLE IF NOT EXISTS ops_journal (
     client         TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS ix_journal_at ON ops_journal(at DESC);
+
+-- RM-10: сессии аутентификации (переживают перезапуск; токен — только SHA-256)
+CREATE TABLE IF NOT EXISTS auth_sessions (
+    token_hash   TEXT PRIMARY KEY,
+    user_id      TEXT NOT NULL,
+    login        TEXT NOT NULL,
+    role         TEXT NOT NULL,
+    display_name TEXT,
+    created      REAL NOT NULL,
+    expires      REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_auth_sessions_expires ON auth_sessions(expires);
 CREATE INDEX IF NOT EXISTS ix_journal_level ON ops_journal(level, at DESC);
 CREATE INDEX IF NOT EXISTS ix_journal_kind ON ops_journal(kind, at DESC);
 CREATE INDEX IF NOT EXISTS ix_journal_research ON ops_journal(research_id, at DESC);

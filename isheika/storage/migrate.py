@@ -531,7 +531,10 @@ def migrate_0012_audit_hardening(conn) -> dict:
                 conn.execute("ALTER TABLE evidence_items_new RENAME TO evidence_items")
                 for isql in idx_sql:
                     conn.execute(isql)
-                bad = conn.execute("PRAGMA foreign_key_check").fetchall()
+                # Проверяются ссылки самой пересозданной таблицы: посторонние
+                # исторические нарушения (legacy-таблицы v10 в демо-состоянии)
+                # не должны блокировать миграцию.
+                bad = conn.execute("PRAGMA foreign_key_check(evidence_items)").fetchall()
                 if bad:
                     raise RuntimeError(f"foreign_key_check после пересоздания evidence_items: {bad[:3]}")
                 conn.execute("COMMIT")
@@ -544,6 +547,15 @@ def migrate_0012_audit_hardening(conn) -> dict:
     return out
 
 
+def migrate_0013_auth_sessions(conn) -> dict:
+    """RM-10 (IS-11/12): персистентные сессии — токен хранится как SHA-256."""
+    conn.execute("CREATE TABLE IF NOT EXISTS auth_sessions ("
+                 "token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, login TEXT NOT NULL, "
+                 "role TEXT NOT NULL, display_name TEXT, created REAL NOT NULL, expires REAL NOT NULL)")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_auth_sessions_expires ON auth_sessions(expires)")
+    return {"tables_created": ["auth_sessions"]}
+
+
 MIGRATIONS = [("0002_tz_v11", migrate_0002), ("0003_observability", migrate_0003_observability),
               ("0004_ops", migrate_0004_ops), ("0005_boot_log", migrate_0005_boot_log),
               ("0006_journal", migrate_0006_journal),
@@ -552,7 +564,8 @@ MIGRATIONS = [("0002_tz_v11", migrate_0002), ("0003_observability", migrate_0003
               ("0009_integrity_scale", migrate_0009_integrity_scale),
               ("0010_source_accounting", migrate_0010_source_accounting),
               ("0011_durable_queue", migrate_0011_durable_queue),
-              ("0012_audit_hardening", migrate_0012_audit_hardening)]
+              ("0012_audit_hardening", migrate_0012_audit_hardening),
+              ("0013_auth_sessions", migrate_0013_auth_sessions)]
 
 
 def apply_all(conn) -> list[dict]:

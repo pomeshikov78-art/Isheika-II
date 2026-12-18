@@ -29,7 +29,7 @@ _CLEANUP_ORDER = [
     "content_occurrences", "document_translations", "content_documents", "content_blobs",
     "search_jobs", "workflow_events", "workflow_jobs", "research_runs", "core_state_history",
     "reporting_reports", "ai_requests", "ai_tasks", "ops_journal", "audit_log",
-    "ops_idempotency", "core_researches",
+    "ops_idempotency", "auth_sessions", "core_researches",
 ]
 
 

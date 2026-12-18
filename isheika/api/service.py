@@ -46,44 +46,21 @@ ROLE_RIGHTS = {
     "auditor": {"research.read", "analytics.read", "registry.read", "logs.read", "settings.read"},
 }
 
-_SESSIONS: dict[str, dict] = {}
+from . import auth as AUTH
 
 
-def login(login_name: str, password: str) -> dict:
-    u = db.one("SELECT * FROM core_users WHERE login=? AND is_active=1", (login_name,))
-    if not u:
-        raise CoreError("E_AUTH", "Пользователь не найден")
-    # RM-01 (IS-01): демо-учётные записи (пароль «dev:<логин>») действуют только
-    # в профиле DEV. В PILOT/PROD вход выполняется через корпоративную
-    # аутентификацию (RM-10); демо-вход там запрещён политикой.
-    if SETTINGS.profile != "DEV":
-        demo_hash = hashlib.sha256(("dev:" + u["login"]).encode()).hexdigest()
-        if u["password_hash"] == demo_hash:
-            raise CoreError("E_POLICY",
-                            "Демо-вход доступен только в профиле DEV. В профилях PILOT/PROD "
-                            "используйте корпоративную аутентификацию (раздел развёртывания README).")
-    expect = hashlib.sha256(password.encode()).hexdigest()
-    if u["password_hash"] != expect:
-        raise CoreError("E_AUTH", "Неверные учётные данные")
-    token = pysecrets.token_urlsafe(24)
-    _SESSIONS[token] = {"user_id": u["id"], "login": u["login"], "role": u["role"],
-                        "display_name": u["display_name"], "created": time.time()}
-    audit(u["login"], "auth.login", "user", u["id"])
-    return {"token": token, "user": {"id": u["id"], "login": u["login"], "role": u["role"],
-                                     "display_name": u["display_name"],
-                                     "rights": sorted(ROLE_RIGHTS.get(u["role"], set()))}}
+def login(login_name: str, password: str, *, peer: str = "", headers=None) -> dict:
+    """RM-10: провайдеры, троттлинг и персистентные сессии — в api/auth.py."""
+    return AUTH.login(login_name, password, peer=peer, headers=headers)
 
 
 def session(token: str | None) -> dict:
-    if not token:
-        raise CoreError("E_AUTH", "Требуется аутентификация")
-    s = _SESSIONS.get(token)
-    if not s:
-        raise CoreError("E_AUTH", "Сессия недействительна")
-    if time.time() - s["created"] > 12 * 3600:
-        _SESSIONS.pop(token, None)
-        raise CoreError("E_AUTH", "Сессия истекла")
-    return s
+    return AUTH.session(token)
+
+
+def logout(token: str | None) -> dict:
+    """POST /auth/logout: отзыв токена (IS-12)."""
+    return AUTH.logout(token)
 
 
 def require(sess: dict, right: str) -> None:
@@ -1191,7 +1168,9 @@ def update_settings(body: dict, *, actor: str = "system") -> dict:
                # ИД-45: предел параллельности и длина очереди настраиваются админом
                "max_parallel_research", "research_queue_limit",
                # ИД-52: политика автопродолжения прерванных исследований
-               "auto_resume_interrupted"}
+               "auto_resume_interrupted",
+               # RM-10: доверенный заголовок reverse-proxy для PILOT/PROD
+               "auth_proxy_header", "auth_proxy_secret"}
     bounds = {"max_parallel_research": (1, 16), "research_queue_limit": (0, 64),
               "max_parallel_fetch": (1, 32), "max_docs_per_source": (1, 500)}
     # RM-07 (IS-14/IS-25): перечисления и диапазоны строковых/дробных настроек
@@ -1221,6 +1200,10 @@ def update_settings(body: dict, *, actor: str = "system") -> dict:
                 one_of(v, k, enums[k])
             if k == "contact_email" and v and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", v):
                 raise CoreError("E_VALIDATION", "contact_email: некорректный адрес почты")
+            if k == "auth_proxy_header" and v and not re.fullmatch(r"[A-Za-z0-9-]{1,64}", v):
+                raise CoreError("E_VALIDATION", "auth_proxy_header: допустимы буквы, цифры и дефис (до 64)")
+            if k == "auth_proxy_secret" and len(v) > 200:
+                raise CoreError("E_VALIDATION", "auth_proxy_secret: не длиннее 200 символов")
         setattr(SETTINGS, k, v)
         changed[k] = v
     SETTINGS.save()

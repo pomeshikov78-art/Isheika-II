@@ -362,7 +362,9 @@ isheika/
 ├── tools/                     parse_registry, smoke, api_check, verify_connectors, ui_check, pdf_check, build_exe
 ├── docs/                      REGISTRY_NOTES.md, ACCEPTANCE.md, RECOVERY.md
 ├── ARCHITECTURE.md  ROADMAP.md  requirements-optional.txt
-└── var/                       isheika.db, cache/, files/<rid>/report-*, secrets.enc, config.json
+├── demo/                      isheika-demo.db — эталон демо-состояния (RM-09)
+└── var/                       runtime-каталог (не в git): isheika.db, cache/, files/, secrets.enc, config.json;
+                               создаётся при первом запуске из demo/isheika-demo.db (tools/seed_demo.py)
 ```
 
 ## 4. Что реализовано по ТЗ

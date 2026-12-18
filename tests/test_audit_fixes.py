@@ -47,13 +47,14 @@ class DemoLoginProfileTests(BaseCase):
             SETTINGS.profile = old
 
     def test_RM01_non_demo_password_allowed_in_prod(self):
-        """Запрет касается демо-учётных данных, а не любого входа в PROD."""
-        from isheika.api import service as S
+        """Запрет касается демо-учётных данных, а не любого входа в PROD.
+        RM-10: корпоративный пароль хранится как PBKDF2 с солью."""
+        from isheika.api import auth as A, service as S
         old = SETTINGS.profile
         row = db.one("SELECT id, password_hash FROM core_users WHERE login='admin'")
         try:
             db.update("core_users", "id", row["id"],
-                      {"password_hash": hashlib.sha256(b"corporate-secret").hexdigest()})
+                      {"password_hash": A.hash_password("corporate-secret")})
             SETTINGS.profile = "PROD"
             out = S.login("admin", "corporate-secret")
             self.assertTrue(out.get("token"))
