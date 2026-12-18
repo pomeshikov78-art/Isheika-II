@@ -441,7 +441,8 @@ CREATE TABLE IF NOT EXISTS evidence_items (
     verification_status TEXT NOT NULL DEFAULT 'UNVERIFIED',
     blob_id            TEXT,
     quality            REAL,
-    status             TEXT NOT NULL DEFAULT 'UNVERIFIED',
+    status             TEXT NOT NULL DEFAULT 'UNVERIFIED'
+                       CHECK (status IN ('SUPPORTED','PARTIAL','CONTRADICTED','UNVERIFIED','SUPERSEDED')),
     marker             TEXT NOT NULL DEFAULT 'Д',
     archive_url        TEXT,
     contradiction_of   TEXT,

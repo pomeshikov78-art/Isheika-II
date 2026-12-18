@@ -70,6 +70,12 @@ def create(*, actor: str = "system", kind: str = "manual", dest_dir: str | None 
     bid = new_id("bkp-")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     path = os.path.join(folder, f"isheika-backup-{stamp}-{bid[-6:]}.zip")
+    # RM-18 (IS-20): запись реестра создаётся ДО снимка БД — восстановленная
+    # копия содержит запись о самой себе (раньше --list-backups её терял).
+    db.insert("ops_backups", {"id": bid, "created_at": iso_now(), "path": path,
+                              "file_name": os.path.basename(path), "size_bytes": 0,
+                              "sha256": "", "kind": kind, "app_version": __version__,
+                              "items": {}, "created_by": actor})
     tmp = tempfile.mkdtemp(prefix="isheika-backup-")
     try:
         dbfile = os.path.join(tmp, "isheika.db")
@@ -100,8 +106,11 @@ def create(*, actor: str = "system", kind: str = "manual", dest_dir: str | None 
                "file_name": os.path.basename(path), "size_bytes": os.path.getsize(path),
                "sha256": _sha256_file(path), "kind": kind, "app_version": __version__,
                "items": manifest["files"], "created_by": actor}
-        db.insert("ops_backups", row)
+        db.update("ops_backups", "id", bid, row)
         return db.dec(row, "items")
+    except Exception:
+        db.execute("DELETE FROM ops_backups WHERE id=?", (bid,))
+        raise
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

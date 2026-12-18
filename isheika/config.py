@@ -52,6 +52,11 @@ class Settings:
     slo_scheduler: bool = True          # фоновые самопроверки доступности (P6)
     respect_robots: bool = True
     http_timeout: float = 20.0
+    # RM-04 (IS-04/05): пределы сетевого контура (ответ источника, Retry-After)
+    max_response_bytes: int = 8_000_000
+    retry_after_cap_s: float = 60.0
+    # RM-11 (IS-13): предел тела запроса API
+    max_request_bytes: int = 1_000_000
     max_parallel_fetch: int = 8
     # ИД-44: предел одновременных исследований (каждое — поток + до 8 потоков выборки)
     max_parallel_research: int = 4
@@ -81,17 +86,40 @@ class Settings:
     # ИД-51: следы повреждённого файла настроек (заполняются при загрузке)
     config_load_error: str = ""
     config_backup: str = ""
+    # RM-07 (IS-25): настройки с неверным типом отклоняются с указанием причины
+    config_type_warnings: str = ""
 
     @staticmethod
     def load() -> "Settings":
         s = Settings()
         cfg = os.path.join(DATA_DIR, "config.json")
+        bad: list[str] = []
         if os.path.exists(cfg):
             try:
                 with open(cfg, encoding="utf-8") as f:
-                    for k, v in json.load(f).items():
-                        if hasattr(s, k):
-                            setattr(s, k, v)
+                    raw = json.load(f)
+                if not isinstance(raw, dict):
+                    raise ValueError("ожидался JSON-объект настроек")
+                for k, v in raw.items():
+                    if not hasattr(s, k):
+                        continue
+                    cur = getattr(s, k)
+                    # RM-07 (IS-25): тип значения обязан совпадать с типом поля;
+                    # неверный тип не применяется (поле остаётся по умолчанию).
+                    if isinstance(cur, bool):
+                        ok = isinstance(v, bool)
+                    elif isinstance(cur, int):
+                        ok = isinstance(v, int) and not isinstance(v, bool)
+                    elif isinstance(cur, float):
+                        ok = isinstance(v, (int, float)) and not isinstance(v, bool)
+                        if ok:
+                            v = float(v)
+                    else:
+                        ok = isinstance(v, str)
+                    if ok:
+                        setattr(s, k, v)
+                    else:
+                        bad.append(f"{k}: ожидался {type(cur).__name__}, получен {type(v).__name__}")
             except Exception as exc:      # noqa: BLE001
                 # ИД-51 (ред. 1.6.2): повреждённый файл настроек молча менял
                 # политику (сеть, платный ИИ) на значения по умолчанию.
@@ -108,6 +136,10 @@ class Settings:
                       f"применены значения по умолчанию"
                       + (f", копия: {s.config_backup}" if s.config_backup else ""),
                       file=sys.stderr, flush=True)
+        if bad:
+            s.config_type_warnings = "; ".join(bad)[:300]
+            print(f"ВНИМАНИЕ: настройки с неверным типом отклонены: {s.config_type_warnings}",
+                  file=sys.stderr, flush=True)
         for k in ("profile", "port", "ai_mode", "network_enabled", "allow_paid_ai", "contact_email"):
             env = os.environ.get("ISHEIKA_" + k.upper())
             if env is not None:

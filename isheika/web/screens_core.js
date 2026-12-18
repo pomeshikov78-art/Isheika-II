@@ -26,8 +26,8 @@ window.Screens = window.Screens || {};
         ${e.independence_group ? `<span class="tiny muted">группа: ${esc(e.independence_group)}</span>` : ''}</div>
       ${e.quote ? `<q>${esc(App.short(e.quote, 320))}</q>` : ''}
       <div class="tiny muted">${esc(e.locator || '')} ${e.document_id ? `· <a href="#/document/${esc(e.document_id)}">документ</a>` : ''}
-        ${e.url ? `· <a href="${esc(e.url)}" target="_blank" rel="noopener noreferrer">первоисточник ↗</a>` : ''}
-        ${e.archive_url ? `· <a href="${esc(e.archive_url)}" target="_blank" rel="noopener noreferrer">архив ↗</a>` : ''}</div></div>`;
+        ${App.safeUrl(e.url) ? `· <a href="${esc(App.safeUrl(e.url))}" target="_blank" rel="noopener noreferrer">первоисточник ↗</a>` : ''}
+        ${App.safeUrl(e.archive_url) ? `· <a href="${esc(App.safeUrl(e.archive_url))}" target="_blank" rel="noopener noreferrer">архив ↗</a>` : ''}</div></div>`;
 
   const TR_MODE = {original: 'оригинал на русском', terminology: 'терминологический перевод (черновик)',
                    ai_technical: 'перевод моделью ИИ'};
@@ -439,7 +439,7 @@ window.Screens = window.Screens || {};
                 <table class="tbl"><tr><th>Документ</th><th>Связь</th><th>Роль</th><th>Уверенность</th><th>Вхождения (источник · URL · дата)</th></tr>
                 ${(c.members || []).map(mm => `<tr><td><a href="#/document/${esc(mm.document_id)}">${esc(App.short(mm.title, 70))}</a></td>
                   <td>${App.statusTag(mm.relation)}</td><td>${esc(mm.role)}</td><td class="num">${App.num(mm.confidence, 2)}</td>
-                  <td class="tiny">${(mm.occurrences || []).map(o => `${esc(o.source_code)} · <a href="${esc(o.url)}" target="_blank" rel="noopener">${esc(App.short(o.url, 48))}</a> · ${esc(App.donly(o.accessed_at))}`).join('<br>')}</td></tr>`).join('')}
+                  <td class="tiny">${(mm.occurrences || []).map(o => `${esc(o.source_code)} · ${App.safeUrl(o.url) ? `<a href="${esc(App.safeUrl(o.url))}" target="_blank" rel="noopener">${esc(App.short(o.url, 48))}</a>` : esc(App.short(o.url || '', 48))} · ${esc(App.donly(o.accessed_at))}`).join('<br>')}</td></tr>`).join('')}
                 </table></div>`).join('') : App.empty('Кластеры не сформированы: повторных размещений и версий не найдено', '🧬'));
             return;
           }
@@ -510,7 +510,7 @@ window.Screens = window.Screens || {};
       <div class="tiny muted">Компоненты: S ${App.num(comp.S, 2)} · T ${App.num(comp.T, 2)} · C ${App.num(comp.C, 2)} · E ${App.num(comp.E, 2)} · K ${App.num(comp.K, 2)} · F ${App.num(comp.F, 2)} ${d.reason ? '· ' + esc(App.short(d.reason, 120)) : ''}</div>
       <div class="row" style="margin-top:8px">
         <a class="btn sm" href="#/document/${esc(d.id)}">Карточка</a>
-        ${d.url ? `<a class="btn sm" href="${esc(d.url)}" target="_blank" rel="noopener noreferrer">Открыть источник ↗</a>` : ''}
+        ${App.safeUrl(d.url) ? `<a class="btn sm" href="${esc(App.safeUrl(d.url))}" target="_blank" rel="noopener noreferrer">Открыть источник ↗</a>` : ''}
         <button class="btn sm" data-act="evidence">В доказательства</button>
         <button class="btn sm" data-act="passport">В паспорт</button>
         <button class="btn sm danger" data-act="exclude">Исключить</button>
@@ -569,7 +569,7 @@ window.Screens = window.Screens || {};
               'Группа независимости': esc(d.independence_group || '—'), 'Маркер': esc(d.marker),
               'Состояние': App.statusTag(d.state), 'HTTP при загрузке': d.fetch_http_status ?? '—'})}
             <div class="row" style="margin-top:10px">
-              ${d.url ? `<a class="btn sm primary" href="${esc(d.url)}" target="_blank" rel="noopener noreferrer">Открыть первоисточник ↗</a>` : ''}
+              ${App.safeUrl(d.url) ? `<a class="btn sm primary" href="${esc(App.safeUrl(d.url))}" target="_blank" rel="noopener noreferrer">Открыть первоисточник ↗</a>` : ''}
               <button class="btn sm" id="d-ev">В доказательства</button>
               <button class="btn sm danger" id="d-excl">Исключить</button></div>
             <p class="tiny" style="margin-top:10px">${esc((d.translation && d.translation.abstract_ru) || d.abstract || 'Аннотация отсутствует в источнике.')}</p>

@@ -22,6 +22,7 @@ from ..contracts import CoreError, iso_now, new_id
 from .. import telemetry
 from ..workflow import events
 from . import service as S
+from .validate import body_int, body_enum, qs_float
 
 ROUTES: list[tuple[str, str, callable]] = []
 
@@ -130,7 +131,7 @@ def r_docs(req, m, body):
     return S.list_documents(rid, cls=qs_choice(req, "class", ("DIRECT", "ADJACENT", "BELOW_THRESHOLD")),
                             country=req.qs.get("country"),
                             doc_type=req.qs.get("type"), language=req.qs.get("language"),
-                            min_score=float(req.qs["min_score"]) if req.qs.get("min_score") else None,
+                            min_score=qs_float(req, "min_score", None, lo=0.0, hi=1.0),
                             q=req.qs.get("q"), limit=qs_int(req, "limit", 50),
                             offset=qs_int(req, "offset", 0), sort=req.qs.get("sort", "score"))
 
@@ -151,7 +152,7 @@ def r_doc_exclude(req, m, body):
 @route("POST", r"/api/v1/documents/([^/]+)/label")
 def r_doc_label(req, m, body):
     S.require(req.session, "quality.write")
-    return S.label_document(m.group(1), int(body.get("label", 0)), actor=req.session["login"],
+    return S.label_document(m.group(1), body_int(body, "label", 0, lo=0, hi=2), actor=req.session["login"],
                             research_id=body.get("research_id") or req.qs.get("research_id"))
 
 
@@ -170,7 +171,7 @@ def r_research_translate(req, m, body):
     S.require(req.session, "research.run")
     return S.translate_research(m.group(1), force=bool(body.get("force")),
                                 actor=req.session["login"],
-                                limit=int(body["limit"]) if body.get("limit") else None)
+                                limit=body_int(body, "limit", None, lo=1, hi=10000))
 
 
 @route("GET", r"/api/v1/researches/([^/]+)/translation")
@@ -599,7 +600,7 @@ def r_backup_verify(req, m, body):
 def r_boot_log(req, m, body):
     """Журнал загрузки и самопроверка исправности (доступен без аутентификации)."""
     from .. import boot
-    return boot.snapshot(with_checks=req.qs.get("check", "1") != "0")
+    return boot.snapshot(with_checks=req.qs.get("check", "1") != "0", public=True)
 
 
 @route("GET", r"/api/v1/boot-log/history")
@@ -922,7 +923,23 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         self.qs = {k: v[0] for k, v in urllib.parse.parse_qs(parsed.query).items()}
-        length = int(self.headers.get("Content-Length") or 0)
+        # RM-11 (IS-13): Content-Length валидируется; тело ограничено лимитом.
+        # Раньше «abc» рвал соединение без ответа, а 1 ГБ / -1 блокировали поток.
+        cl = self.headers.get("Content-Length")
+        if cl is None or cl == "":
+            length = 0
+        else:
+            try:
+                length = int(cl)
+            except ValueError:
+                return self._json(400, {"error": {"code": "E_VALIDATION",
+                                                  "message": "Некорректный заголовок Content-Length"}})
+            if length < 0:
+                return self._json(400, {"error": {"code": "E_VALIDATION",
+                                                  "message": "Content-Length не может быть отрицательным"}})
+            if length > SETTINGS.max_request_bytes:
+                return self._json(413, {"error": {"code": "E_VALIDATION",
+                                                  "message": f"Тело запроса больше лимита {SETTINGS.max_request_bytes} байт"}})
         raw = self.rfile.read(length) if length else b""
         body = {}
         if raw:
@@ -932,10 +949,24 @@ class Handler(BaseHTTPRequestHandler):
                 body = {}
         # --- метрики Prometheus (P6)
         if path == "/metrics" and method == "GET":
+            # RM-15 (IS-18): метрики — эксплуатационная информация (logs.read)
+            try:
+                auth = self.headers.get("Authorization") or ""
+                token = auth[7:] if auth.startswith("Bearer ") else self.qs.get("token")
+                S.require(S.session(token), "logs.read")
+            except CoreError as e:
+                return self._err(e)
             from .metrics import render
             return self._send(200, render().encode("utf-8"), "text/plain; version=0.0.4; charset=utf-8")
         # --- журнал загрузки (выгрузка файлом, без аутентификации)
         if path == "/api/v1/boot-log/export" and method == "GET":
+            # RM-15 (IS-18): полный журнал загрузки (пути, платформа) — logs.read
+            try:
+                auth = self.headers.get("Authorization") or ""
+                token = auth[7:] if auth.startswith("Bearer ") else self.qs.get("token")
+                S.require(S.session(token), "logs.read")
+            except CoreError as e:
+                return self._err(e)
             from .. import boot
             fmt = (self.qs.get("fmt") or "txt").lower()
             if fmt not in ("txt", "json"):
@@ -978,15 +1009,25 @@ class Handler(BaseHTTPRequestHandler):
                     sess = self.session if isinstance(self.session, dict) else {}
                     actor = sess.get("login") or sess.get("user_id") or ""
                     route_key = f"{method} {path}"
+                    # RM-06 (IS-07): ключ резервируется ДО обработчика в одной
+                    # транзакции — параллельный повтор не создаёт второй объект.
+                    reserved = False
                     if idem:
                         from . import idempotency as IDEM
-                        saved = IDEM.lookup(idem, actor=actor, route=route_key, body=body)
+                        saved = IDEM.reserve(idem, actor=actor, route=route_key, body=body)
                         if saved is not None:
                             return self._json(200, saved, {"Idempotency-Replayed": "true"})
-                    result = fn(self, m, body)
+                        reserved = True
+                    try:
+                        result = fn(self, m, body)
+                    except Exception:
+                        if reserved:
+                            from . import idempotency as IDEM
+                            IDEM.release(idem)
+                        raise
                     if idem:
                         from . import idempotency as IDEM
-                        IDEM.store(idem, actor=actor, route=route_key, body=body, response=result)
+                        IDEM.complete(idem, response=result)
                     return self._json(200, result)
                 except CoreError as e:
                     return self._err(e)

@@ -185,15 +185,26 @@ def _tls_info() -> dict:
         return {"error": f"{type(exc).__name__}: {exc}"[:200]}
 
 
-def snapshot(*, with_checks: bool = True) -> dict:
+def snapshot(*, with_checks: bool = True, public: bool = False) -> dict:
+    """Снимок журнала загрузки.
+
+    RM-15 (IS-18): публичный режим (public=True) — минимальная диагностика для
+    «белого экрана»: имена шагов и исход без путей, версий платформы и деталей.
+    Полный снимок доступен только с правом logs.read (export/history).
+    """
     checks = self_check() if with_checks else _LAST_CHECKS
+    steps = list(_STEPS)
+    if public:
+        steps = [{**s, "detail": ""} for s in steps]
+        checks = [{**c, "detail": ""} for c in checks]
     return {
         "boot_id": BOOT_ID, "started_at": STARTED_AT, "generated_at": iso_now(),
-        "app_version": __version__, "profile": SETTINGS.profile,
-        "python": sys.version.split()[0], "platform": platform.system() + " " + platform.release(),
-        "data_dir": DATA_DIR, "web_dir": WEB_DIR,
+        "app_version": "" if public else __version__, "profile": SETTINGS.profile,
+        "python": "" if public else sys.version.split()[0],
+        "platform": "" if public else platform.system() + " " + platform.release(),
+        "data_dir": "" if public else DATA_DIR, "web_dir": "" if public else WEB_DIR,
         "network_enabled": SETTINGS.network_enabled, "paid_ai_allowed": SETTINGS.allow_paid_ai,
-        "steps": list(_STEPS), "checks": checks, "assets": ui_assets(),
+        "steps": steps, "checks": checks, "assets": ui_assets(),
         "tls": _tls_info(),
         "ok": all(c["ok"] for c in checks) and not any(s["status"] == "fail" for s in _STEPS),
         "note": "Журнал загрузки не содержит ключей и персональных данных.",

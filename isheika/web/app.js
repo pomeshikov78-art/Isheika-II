@@ -7,6 +7,9 @@ window.Screens = window.Screens || {};
 const App = (() => {
   // ---------------------------------------------------------------- утилиты
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  // RM-05 (IS-06): ссылка открывается только для http/https; javascript:/data:
+  // из данных источника не должны становиться кликабельными (хранимый XSS).
+  const safeUrl = u => /^https?:\/\//i.test(String(u || '')) ? String(u) : '';
   const uid = p => (p || 'id-') + Math.random().toString(36).slice(2, 10);
   const num = (v, d = 0) => v == null || v === '' || Number.isNaN(Number(v)) ? '—' : Number(v).toFixed(d);
   const pct = (v, d = 0) => v == null ? '—' : (Number(v) * 100).toFixed(d) + ' %';
@@ -398,7 +401,8 @@ const App = (() => {
   }
 
   function exportCSV(name, cols, rows, raw) {
-    const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+    // RM-12 (IS-15): ячейка, начинающаяся с = + - @, экранируется префиксом '
+    const q = v => { let s = String(v == null ? '' : v); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
     const lines = [cols.map(c => q(c.t)).join(';')];
     rows.forEach(r => lines.push(cols.map(c => q(c.r ? String(c.r(r)).replace(/<[^>]*>/g, '') : raw(c, r))).join(';')));
     download(name + '.csv', '\ufeff' + lines.join('\r\n'), 'text/csv;charset=utf-8');
@@ -770,7 +774,7 @@ const App = (() => {
       <h3>Ресурсы интерфейса</h3><table class="tbl">${assets || '<tr><td>нет данных</td></tr>'}</table>
       <h3>Шаги браузера</h3><pre class="boot-log">${esc(b ? b.text() : 'журнал браузера недоступен')}</pre>
       <div class="row">
-        <a class="btn sm" href="${fileURL('/api/v1/boot-log/export', {fmt: 'txt'})}">Скачать журнал сервера</a>
+        ${can('logs.read') ? `<a class="btn sm" href="${fileURL('/api/v1/boot-log/export', {fmt: 'txt'})}">Скачать журнал сервера</a>` : ''}
         <button class="btn sm" id="boot-dl-client">Скачать журнал браузера</button>
       </div>`);
     const dl = $('boot-dl-client');
@@ -828,7 +832,7 @@ const App = (() => {
   }
 
   return {
-    S, api, get, post, del, can, esc, num, pct, dt, donly, short, uid, $, sleep,
+    S, api, get, post, del, can, esc, safeUrl, num, pct, dt, donly, short, uid, $, sleep,
     tag, statusTag, kpi, card, alert: alertBox, kv, spinner, empty, denied, loading, fail, errorBlock,
     table, exportCSV, download, fileURL, toast, modal, closeModal, ctx, ctxObject,
     loadResearches, setResearch, researchBar, wireResearchBar, needResearch, runResearch,

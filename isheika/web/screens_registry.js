@@ -418,8 +418,8 @@ window.Screens = window.Screens || {};
           {k: 'last_error', t: 'Ошибка', r: c => esc(App.short(c.last_error || '—', 60))}],
         onRow: c => App.ctxObject('Коннектор ' + c.code, {'Источник': esc(c.source_code), 'Базовый URL': esc(c.base_url),
           'Аутентификация': esc(c.auth_type), 'Политика robots': esc(c.robots_policy),
-          'Документация': c.docs_url ? `<a href="${esc(c.docs_url)}" target="_blank">открыть ↗</a>` : '—',
-          'Условия': c.tos_url ? `<a href="${esc(c.tos_url)}" target="_blank">открыть ↗</a>` : '—',
+          'Документация': App.safeUrl(c.docs_url) ? `<a href="${esc(App.safeUrl(c.docs_url))}" target="_blank" rel="noopener noreferrer">открыть ↗</a>` : '—',
+          'Условия': App.safeUrl(c.tos_url) ? `<a href="${esc(App.safeUrl(c.tos_url))}" target="_blank" rel="noopener noreferrer">открыть ↗</a>` : '—',
           'Резервный': esc(c.fallback_code || 'нет'), 'Заметки': esc(App.short(c.notes || '', 200))}),
       });
       document.getElementById('con-check')?.addEventListener('click', async e => {

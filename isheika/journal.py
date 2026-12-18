@@ -329,7 +329,8 @@ def export(fmt: str = "txt", *, limit: int = 5000, **filters) -> str:
                 # не видно версию приложения, экран, число попыток и задержку очереди.
                 "app_version", "screen", "route", "viewport", "boot_id", "queued_at",
                 "delivered_with_delay", "detail", "client"]
-        w.writerow(cols)
+        from .csvsafe import write_row
+        write_row(w, cols)
         for r in rows:
             client = r.get("client") or {}
             row = [r.get(k) for k in cols[:19]]
@@ -338,7 +339,7 @@ def export(fmt: str = "txt", *, limit: int = 5000, **filters) -> str:
                     client.get("queued_at"), client.get("delivered_with_delay"),
                     json.dumps(r.get("detail") or {}, ensure_ascii=False, default=str),
                     json.dumps(client, ensure_ascii=False, default=str)]
-            w.writerow(row)
+            write_row(w, row)
         return buf.getvalue()
     lines = [f"ИЩЕЙКА НТР AI — журнал действий (записей: {len(rows)} из {data['total']})",
              f"Политика хранения: {SETTINGS.journal_retention_days} сут., не более {SETTINGS.journal_max_rows} записей",

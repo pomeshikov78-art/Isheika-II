@@ -69,26 +69,23 @@ def check_counter(scope: str, key: str, window: str, limit: float | None, amount
 
 
 def wait_token(domain: str, rps: float | None) -> float:
-    """Токен-бакет на домен. Возвращает фактическое время ожидания, с."""
+    """Токен-бакет на домен. Возвращает фактическое время ожидания, с.
+
+    RM-19 (IS-21): токен резервируется под замком ДО ожидания. Параллельные
+    запросы видят уже уменьшенный бакет и ждут свою очередь — фактический rps
+    не превышает лимит домена (раньше токен вычитался после сна, и 8 потоков
+    могли пройти одновременно).
+    """
     if not rps or rps <= 0:
         return 0.0
-    waited = 0.0
     with _LOCK:
         tokens, last = _BUCKETS.get(domain, (rps, time.monotonic()))
         now = time.monotonic()
         tokens = min(rps, tokens + (now - last) * rps)
-        if tokens < 1.0:
-            need = (1.0 - tokens) / rps
-            waited = need
-        _BUCKETS[domain] = (tokens, now)
+        waited = max(0.0, (1.0 - tokens) / rps)
+        _BUCKETS[domain] = (tokens - 1.0, now)
     if waited > 0:
         time.sleep(waited)
-        with _LOCK:
-            tokens, last = _BUCKETS.get(domain, (rps, time.monotonic()))
-            _BUCKETS[domain] = (tokens, time.monotonic())
-    with _LOCK:
-        tokens, last = _BUCKETS[domain]
-        _BUCKETS[domain] = (max(0.0, tokens - 1.0), last)
     return waited
 
 

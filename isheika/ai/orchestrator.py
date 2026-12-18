@@ -310,11 +310,20 @@ def execute(research_id: str, agent_code: str, task_class: str, payload: dict, *
 def _build_prompt(agent: dict, payload: dict, schema: dict) -> str:
     docs = payload.get("documents") or []
     block = safety.wrap_documents(docs)
+    # RM-13 (IS-16): в ===PAYLOAD=== попадают только санитизированные документы.
+    # Сырой текст после карантинного блока обходил фильтр промпт-инъекций.
+    safe_docs = []
+    for d in docs:
+        d2 = dict(d)
+        for k in ("title", "abstract", "text_excerpt", "url", "locator", "quote"):
+            if isinstance(d2.get(k), str):
+                d2[k] = safety.sanitize_untrusted(d2[k])["text"]
+        safe_docs.append(d2)
     brief = {k: v for k, v in payload.items() if k != "documents"}
     return (f'Агент: {agent["code"]} {agent["name"]}\nНазначение: {agent["purpose"]}\n'
             f'Схема ответа (JSON Schema): {json.dumps(schema, ensure_ascii=False)}\n'
             f'{block}\n'
-            f'===PAYLOAD===\n{json.dumps({**brief, "documents": docs}, ensure_ascii=False)}')
+            f'===PAYLOAD===\n{json.dumps({**brief, "documents": safe_docs}, ensure_ascii=False)}')
 
 
 def _repair(data: dict, schema: dict, dropped: list | None = None) -> dict:

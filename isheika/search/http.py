@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
@@ -43,7 +44,12 @@ def _stoplist() -> list[dict]:
     return STOP_CACHE
 
 
-def check_url_allowed(url: str, *, automated: bool = True) -> None:
+def check_url_allowed(url: str, *, automated: bool = True) -> list:
+    """Политика исходящего запроса. Возвращает проверенные адреса (RM-03).
+
+    Резолв выполняется с портом URL: результат используется для подключения
+    к проверенному IP (защита от повторного резолва / DNS rebinding).
+    """
     p = urllib.parse.urlparse(url)
     if p.scheme not in ("http", "https"):
         raise CoreError("E_POLICY", f"Запрещённая схема URL: {p.scheme}", url=url)
@@ -51,14 +57,15 @@ def check_url_allowed(url: str, *, automated: bool = True) -> None:
     if not host:
         raise CoreError("E_VALIDATION", "Пустой хост", url=url)
     # SSRF: запрет приватных/loopback/link-local адресов
+    infos: list = []
     try:
-        infos = socket.getaddrinfo(host, None)
+        infos = socket.getaddrinfo(host, p.port or (443 if p.scheme == "https" else 80))
         for info in infos:
             ip = ipaddress.ip_address(info[4][0])
             if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
                 raise CoreError("E_POLICY", "Запрещён доступ к внутренним адресам (SSRF)", host=host)
     except socket.gaierror:
-        pass
+        infos = []
     for rule in _stoplist():
         if re.search(rule["pattern"], url, re.I):
             if rule["action"] == "downgrade":
@@ -66,6 +73,138 @@ def check_url_allowed(url: str, *, automated: bool = True) -> None:
             if rule["action"] == "block_automation" and not automated:
                 continue
             raise CoreError("E_POLICY", f'{rule["code"]}: {rule["reason"]}', url=url, rule=rule["code"])
+    return infos
+
+
+# --- RM-03 (IS-03): редиректы и повторный DNS-резолв не перепроверялись.
+# Каждый переход проходит политику; соединение идёт к проверенному IP,
+# имя хоста сохраняется для заголовка Host и SNI.
+MAX_REDIRECTS = 5
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    pinned: list | None = None
+
+    def _connect_pinned(self):
+        last = None
+        for af, st, pr, _, sa in self.pinned or []:
+            sock = socket.socket(af, st, pr)
+            try:
+                sock.settimeout(self.timeout)
+                sock.connect(sa)
+                self.sock = sock
+                return
+            except OSError as exc:
+                last = exc
+                sock.close()
+        raise last or OSError("Не удалось подключиться к проверенному адресу")
+
+    def connect(self):
+        if self.pinned:
+            self._connect_pinned()
+            self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            if self._tunnel_host:
+                self._tunnel()
+        else:
+            super().connect()
+
+
+class _PinnedHTTPSConnection(_PinnedHTTPConnection, http.client.HTTPSConnection):
+    def connect(self):
+        if self.pinned:
+            self._connect_pinned()
+            self.sock = self._context.wrap_socket(self.sock, server_hostname=self.host)
+            if self._tunnel_host:
+                self._tunnel()
+        else:
+            http.client.HTTPSConnection.connect(self)
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, pins: dict):
+        super().__init__()
+        self._pins = pins
+
+    def http_open(self, req):
+        host = (urllib.parse.urlparse(req.full_url).hostname or "").lower()
+        cls = type("PinnedConn", (_PinnedHTTPConnection,), {"pinned": self._pins.get(host)})
+        return self.do_open(cls, req)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, pins: dict):
+        super().__init__(context=tls.context())
+        self._pins = pins
+
+    def https_open(self, req):
+        host = (urllib.parse.urlparse(req.full_url).hostname or "").lower()
+        cls = type("PinnedConn", (_PinnedHTTPSConnection,), {"pinned": self._pins.get(host)})
+        return self.do_open(cls, req)
+
+
+class _RedirectGuard(urllib.request.HTTPRedirectHandler):
+    """Каждый редирект перепроверяется политикой SSRF/стоп-листа (RM-03)."""
+
+    def __init__(self, pins: dict):
+        self._pins = pins
+        self._hops = 0
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        self._hops += 1
+        if self._hops > MAX_REDIRECTS:
+            raise CoreError("E_POLICY", f"Слишком много редиректов (> {MAX_REDIRECTS})", url=newurl)
+        infos = check_url_allowed(newurl)
+        host = (urllib.parse.urlparse(newurl).hostname or "").lower()
+        if host and infos:
+            self._pins[host] = infos
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _build_opener(pins: dict):
+    return urllib.request.build_opener(_RedirectGuard(pins), _PinnedHTTPHandler(pins),
+                                       _PinnedHTTPSHandler(pins))
+
+
+def _read_capped(resp, limit: int) -> bytes:
+    """RM-04 (IS-05): тело ответа читается порциями до лимита."""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = resp.read(65536)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > limit:
+            raise CoreError("E_POLICY", f"Ответ источника превышает лимит {limit} байт",
+                            retryable=False)
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _gunzip_capped(raw: bytes, limit: int) -> bytes:
+    """RM-04 (IS-05): gzip-распаковка с лимитом (защита от gzip-бомб)."""
+    import zlib
+    d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    out = d.decompress(raw, limit + 1)
+    if len(out) > limit or (d.unconsumed_tail and not d.eof):
+        raise CoreError("E_POLICY", f"Распакованный ответ превышает лимит {limit} байт (gzip)",
+                        retryable=False)
+    return out
+
+
+def _sleep_interruptible(delay: float, research_id: str | None) -> None:
+    """RM-04/RM-17: ожидание прерывается отменой исследования (шаг 0,5 с)."""
+    end = time.monotonic() + max(0.0, delay)
+    while True:
+        left = end - time.monotonic()
+        if left <= 0:
+            return
+        if research_id:
+            from ..workflow import engine as W
+            if W.is_cancelled(research_id):
+                raise CoreError("E_STATE", "Исследование отменено во время ожидания источника",
+                                research_id=research_id)
+        time.sleep(min(0.5, left))
 
 
 def robots_allowed(url: str) -> bool:
@@ -79,8 +218,13 @@ def robots_allowed(url: str) -> bool:
         rp = urllib.robotparser.RobotFileParser()
         try:
             req = urllib.request.Request(base + "/robots.txt", headers={"User-Agent": SETTINGS.user_agent})
-            with urllib.request.urlopen(req, timeout=8, context=tls.context()) as r:
-                raw = r.read(200_000).decode("utf-8", "replace")
+            pins: dict = {}
+            infos = check_url_allowed(base + "/robots.txt")
+            rhost = (urllib.parse.urlparse(base).hostname or "").lower()
+            if rhost and infos:
+                pins[rhost] = infos
+            with _build_opener(pins).open(req, timeout=8) as r:
+                raw = _read_capped(r, 200_000).decode("utf-8", "replace")
             rp.parse(raw.splitlines())
         except Exception:
             rp = None      # недоступен robots.txt — не запрещаем, но фиксируем
@@ -122,7 +266,12 @@ def request(url: str, *, method: str = "GET", headers: dict | None = None, data:
             ttl_s: int = 7 * 86400, timeout: float | None = None,
             max_attempts: int = 3, heavy: bool = False) -> dict:
     """Выполнить запрос с политиками. Возвращает {status, body, headers, bytes, cached, duration_ms}."""
-    check_url_allowed(url)
+    pins: dict[str, list] = {}
+    infos = check_url_allowed(url)
+    host0 = (urllib.parse.urlparse(url).hostname or "").lower()
+    if host0 and infos:
+        pins[host0] = infos
+    opener = _build_opener(pins)
     # Политика robots: для документированных официальных API применяется
     # документация/ToS провайдера (robots.txt сайта адресован веб-краулерам).
     # Решение фиксируется в журнале обращений и в карточке коннектора.
@@ -154,11 +303,10 @@ def request(url: str, *, method: str = "GET", headers: dict | None = None, data:
         t0 = time.time()
         try:
             req = urllib.request.Request(url, headers=hdrs, data=data, method=method)
-            with urllib.request.urlopen(req, timeout=timeout or SETTINGS.http_timeout,
-                                        context=tls.context()) as resp:
-                raw = resp.read()
+            with opener.open(req, timeout=timeout or SETTINGS.http_timeout) as resp:
+                raw = _read_capped(resp, SETTINGS.max_response_bytes)
                 if resp.headers.get("Content-Encoding") == "gzip":
-                    raw = gzip.decompress(raw)
+                    raw = _gunzip_capped(raw, SETTINGS.max_response_bytes)
                 body = raw.decode("utf-8", "replace")
                 dur = int((time.time() - t0) * 1000)
                 rh = dict(resp.headers.items())
@@ -201,11 +349,13 @@ def request(url: str, *, method: str = "GET", headers: dict | None = None, data:
                                 url=url, http_status=e.code, body=mask(body[:400]))
             if e.code == 429 or e.code >= 500:
                 retry_after = e.headers.get("Retry-After") if e.headers else None
-                delay = float(retry_after) if (retry_after or "").isdigit() else min(30.0, 2.0 ** attempt)
+                # RM-04 (IS-04): серверное значение Retry-After ограничено сверху
+                delay = (min(float(retry_after), SETTINGS.retry_after_cap_s)
+                         if (retry_after or "").isdigit() else min(30.0, 2.0 ** attempt))
                 last_err = CoreError("E_RATE_LIMIT" if e.code == 429 else "E_PROVIDER",
                                      f"HTTP {e.code}", retryable=True, url=url, http_status=e.code)
                 if attempt < max_attempts:
-                    time.sleep(delay)
+                    _sleep_interruptible(delay, research_id)
                     continue
                 raise last_err
             raise CoreError("E_NETWORK", f"HTTP {e.code}", url=url, http_status=e.code,
@@ -221,7 +371,7 @@ def request(url: str, *, method: str = "GET", headers: dict | None = None, data:
                                 tls_hint=tls_hint, anchors=tls.info().get("total_anchors"))
             last_err = CoreError("E_NETWORK", mask(str(e))[:200], retryable=True, url=url)
             if attempt < max_attempts:
-                time.sleep(min(20.0, 1.5 ** attempt))
+                _sleep_interruptible(min(20.0, 1.5 ** attempt), research_id)
                 continue
             raise last_err
     raise last_err or CoreError("E_NETWORK", "Не удалось выполнить запрос", url=url)

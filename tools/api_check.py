@@ -298,10 +298,10 @@ def main() -> int:
               expect=404 if need("logs.read") == 200 else 403)
         check("journal/prune", "POST", "/api/v1/journal/prune", {}, right="settings.read")
         check("boot-log/history", "GET", "/api/v1/boot-log/history", right="logs.read")
-        check("boot-log/export txt", "GET", "/api/v1/boot-log/export?fmt=txt", raw=True)
-        check("boot-log/export json", "GET", "/api/v1/boot-log/export?fmt=json", raw=True)
+        check("boot-log/export txt", "GET", "/api/v1/boot-log/export?fmt=txt", raw=True, right="logs.read")
+        check("boot-log/export json", "GET", "/api/v1/boot-log/export?fmt=json", raw=True, right="logs.read")
         check("openapi.json", "GET", "/api/v1/openapi.json")
-        check("metrics (Prometheus)", "GET", "/metrics", raw=True)
+        check("metrics (Prometheus)", "GET", "/metrics", raw=True, right="logs.read")
         # --- ИД-04: устаревший маршрут обязан вернуть 410 Gone
         check("legacy /api/v1/research → 410", "GET", "/api/v1/research", expect=410)
 

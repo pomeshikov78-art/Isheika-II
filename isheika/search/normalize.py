@@ -154,6 +154,10 @@ def independence_group(doc: Document) -> str:
 def normalize(doc: Document) -> Document:
     doc.title = unicodedata.normalize("NFKC", doc.title or "").strip()
     doc.url = doc.url or ""
+    # RM-05 (IS-06): URL с недопустимой схемой (javascript:/data:/file:) не
+    # сохраняется — в интерфейсе он становился кликабельной ссылкой.
+    if doc.url and not re.match(r"^https?://", doc.url, re.I):
+        doc.url = ""
     doc.abstract = re.sub(r"\s+", " ", doc.abstract or "").strip()
     if not doc.language:
         doc.language = detect_language(doc.title + " " + doc.abstract)

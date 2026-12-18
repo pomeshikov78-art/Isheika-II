@@ -16,7 +16,9 @@ from typing import Any
 
 from ..config import SETTINGS
 from .. import telemetry
-from ..contracts import CoreError, iso_now, new_id
+from ..contracts import (CoreError, iso_now, new_id, EVIDENCE_STATUSES, EVIDENCE_CLASSES,
+                         MARKERS, PRIVACY_CLASSES)
+from .validate import body_enum, one_of, to_bool, to_float, to_int
 from ..storage import db
 from ..storage.secrets import SecretStore, mask
 from ..registry import loader
@@ -161,9 +163,13 @@ def create_research(body: dict, *, actor: str = "system") -> dict:
     if unknown:
         raise CoreError("E_VALIDATION", f"Неизвестные коды стран: {unknown}")
     languages = body.get("languages") or ["ru", "en"]
-    horizon = int(body.get("forecast_horizon_years") or 50)
-    if not 0 <= horizon <= 50:
-        raise CoreError("E_VALIDATION", "Горизонт прогнозирования должен быть 0–50 лет")
+    # RM-07 (IS-14): languages — список языковых кодов, а не строка
+    if (not isinstance(languages, list)
+            or not all(isinstance(x, str) and re.fullmatch(r"[a-z]{2,3}", x) for x in languages)):
+        raise CoreError("E_VALIDATION",
+                        "languages должен быть списком языковых кодов, например ['ru', 'en']")
+    hraw = body.get("forecast_horizon_years")
+    horizon = 50 if hraw in (None, "") else to_int(hraw, "forecast_horizon_years", lo=0, hi=50)
     rid = new_id("res-")
     settings = body.get("settings") or {}
     db.insert("core_researches", {
@@ -376,6 +382,7 @@ def exclude_document(did: str, reason: str = "", *, actor: str = "system",
 def label_document(did: str, label: int, *, actor: str = "system",
                    research_id: str | None = None) -> dict:
     """Разметка относится к пара «документ × исследование» (документ глобальный)."""
+    label = to_int(label, "label", lo=0, hi=2)   # RM-07 (IS-14): метка 0/1/2
     if research_id:
         d = db.one("SELECT research_id FROM research_documents WHERE id=? AND research_id=?", (did, research_id))
     else:
@@ -699,14 +706,23 @@ def add_evidence(rid: str, body: dict, *, actor: str = "system") -> dict:
     doc_id = body.get("document_id")
     if doc_id and not db.one("SELECT id FROM research_documents WHERE id=? AND research_id=?", (doc_id, rid)):
         raise CoreError("E_POLICY", "Запрещено связывать доказательство из другого исследования")
+    # RM-05 (IS-06): URL доказательства — только http/https (javascript:/data:
+    # сохранялись и рендерились как ссылка — хранимый XSS в интерфейсе).
+    url = body.get("url")
+    if url and not re.match(r"^https?://", str(url), re.I):
+        raise CoreError("E_VALIDATION", "url доказательства должен иметь схему http/https")
+    # RM-07 (IS-14): статус/класс/маркер — из нормативных перечислений
+    status = body_enum(body, "status", EVIDENCE_STATUSES, "UNVERIFIED")
+    eclass = body_enum(body, "evidence_class", EVIDENCE_CLASSES, "unknown")
+    marker = body_enum(body, "marker", MARKERS, "Д")
     eid = new_id("evd-")
     db.insert("evidence_items", {
         "id": eid, "claim_id": claim_id, "document_id": doc_id, "research_id": rid,
-        "source_code": body.get("source_code"), "url": body.get("url"), "locator": body.get("locator"),
+        "source_code": body.get("source_code"), "url": url, "locator": body.get("locator"),
         "quote": body.get("quote"), "published_at": body.get("published_at"), "accessed_at": iso_now(),
-        "evidence_class": body.get("evidence_class", "unknown"),
+        "evidence_class": eclass,
         "independence_group": body.get("independence_group"), "quality": body.get("quality"),
-        "status": body.get("status", "UNVERIFIED"), "marker": body.get("marker", "Д"),
+        "status": status, "marker": marker,
         "created_at": iso_now()})
     audit(actor, "evidence.add", "evidence", eid, rid, {"claim_id": claim_id})
     return {"evidence_id": eid}
@@ -879,7 +895,18 @@ def list_secrets() -> list[dict]:
 
 
 # ------------------------------------------------------------------ отчёты, журнал, система
+KNOWN_REPORT_FORMATS = ("html", "pdf", "json", "csv", "xlsx", "docx")
+
+
 def generate_report(rid: str, formats: list[str] | None = None, *, actor: str = "system") -> dict:
+    # RM-07 (IS-27): неизвестный формат — 422, а не «ready» с нулём файлов
+    if formats is not None:
+        if not isinstance(formats, list) or not formats:
+            raise CoreError("E_VALIDATION", "formats должен быть непустым списком форматов отчёта")
+        unknown = [f for f in formats if f not in KNOWN_REPORT_FORMATS]
+        if unknown:
+            raise CoreError("E_VALIDATION",
+                            f"Неизвестные форматы отчёта: {unknown}; допустимы {', '.join(KNOWN_REPORT_FORMATS)}")
     res = RB.generate(rid, formats)
     audit(actor, "report.generate", "report", res["report_id"], rid, {"formats": formats})
     return res
@@ -965,11 +992,12 @@ def logs_export(research_id: str | None, fmt: str = "json") -> str:
         import io
         buf = io.StringIO()
         w = csv.writer(buf)
-        w.writerow(["kind", "created_at", "type/action", "severity/http", "payload"])
+        from ..csvsafe import write_row
+        write_row(w, ["kind", "created_at", "type/action", "severity/http", "payload"])
         for kind, rows in data.items():
             for r in rows:
-                w.writerow([kind, r.get("created_at"), r.get("event_type") or r.get("action") or r.get("target"),
-                            r.get("severity") or r.get("http_status"), json.dumps(r, ensure_ascii=False)[:1500]])
+                write_row(w, [kind, r.get("created_at"), r.get("event_type") or r.get("action") or r.get("target"),
+                              r.get("severity") or r.get("http_status"), json.dumps(r, ensure_ascii=False)[:1500]])
         return buf.getvalue()
     lines = []
     for kind, rows in data.items():
@@ -1105,12 +1133,20 @@ def backup_verify(backup_id: str, *, actor: str = "system") -> dict:
     return res
 
 
+def _public_settings() -> dict:
+    """RM-15 (IS-18): публичный /system не раскрывает пути, почту и следы конфигов."""
+    pub = SETTINGS.public_dict()
+    for k in ("contact_email", "cache_dir", "files_dir", "config_backup"):
+        pub.pop(k, None)
+    return pub
+
+
 def system_state() -> dict:
     from ..search import quota
     return {
         "app": "ИЩЕЙКА НТР AI", "codename": "ISHEIKA-NTR-AI", "version": __import__("isheika").__version__,
         "api_version": "v1", "methodology_version": SETTINGS.methodology_version,
-        "profile": SETTINGS.profile, "settings": SETTINGS.public_dict(),
+        "profile": SETTINGS.profile, "settings": _public_settings(),
         "counters": {
             "researches": db.count("core_researches"), "documents": db.count("content_documents"),
             "sources": db.count("registry_sources"), "connectors": db.count("registry_connectors"),
@@ -1158,23 +1194,33 @@ def update_settings(body: dict, *, actor: str = "system") -> dict:
                "auto_resume_interrupted"}
     bounds = {"max_parallel_research": (1, 16), "research_queue_limit": (0, 64),
               "max_parallel_fetch": (1, 32), "max_docs_per_source": (1, 500)}
+    # RM-07 (IS-14/IS-25): перечисления и диапазоны строковых/дробных настроек
+    enums = {"ai_mode": ("auto", "simulation", "live"), "privacy_class_max": PRIVACY_CLASSES}
     changed = {}
     for k, v in body.items():
         if k not in allowed:
             continue
+        if k == "allow_paid_ai" and SETTINGS.profile == "DEV" and to_bool(v, k):
+            raise CoreError("E_POLICY", "В профиле DEV платные вызовы ИИ запрещены (ТЗ-02 §1)")
         cur = getattr(SETTINGS, k)
         if isinstance(cur, bool):
-            v = bool(v)
+            v = to_bool(v, k)
         elif isinstance(cur, int):
-            try:
-                v = int(v)
-            except (TypeError, ValueError):
-                raise CoreError("E_VALIDATION", f"Параметр {k} должен быть целым числом")
+            v = to_int(v, k)
             lo, hi = bounds.get(k, (None, None))
-            if lo is not None and not lo <= v <= hi:
+            if (lo is not None and v < lo) or (hi is not None and v > hi):
                 raise CoreError("E_VALIDATION", f"Параметр {k} вне допустимого диапазона {lo}…{hi}")
         elif isinstance(cur, float):
-            v = float(v)
+            v = to_float(v, k)
+            if k == "http_timeout" and not 0 < v <= 300:
+                raise CoreError("E_VALIDATION", "Параметр http_timeout вне допустимого диапазона 0…300")
+        elif isinstance(cur, str):
+            if not isinstance(v, str):
+                raise CoreError("E_VALIDATION", f"Параметр {k} должен быть строкой")
+            if k in enums:
+                one_of(v, k, enums[k])
+            if k == "contact_email" and v and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", v):
+                raise CoreError("E_VALIDATION", "contact_email: некорректный адрес почты")
         setattr(SETTINGS, k, v)
         changed[k] = v
     SETTINGS.save()

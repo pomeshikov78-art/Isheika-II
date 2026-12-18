@@ -87,7 +87,13 @@ def compute(research_id: str) -> dict:
 
 
 def label_document(research_id: str, document_id: str, label: int) -> None:
-    """Ручная разметка релевантности экспертом — основа калибровки."""
+    """Ручная разметка релевантности экспертом — основа калибровки.
+
+    RM-07 (IS-14): метка вне 0…2 загрязняла метрики калибровки.
+    """
+    from ..contracts import CoreError
+    if not isinstance(label, int) or isinstance(label, bool) or not 0 <= label <= 2:
+        raise CoreError("E_VALIDATION", "label должен быть целым 0, 1 или 2")
     db.insert("analytics_quality", {"id": new_id("qal-"), "research_id": research_id,
                                     "metric": "relevance_label", "value": float(label),
                                     "sample_size": 1, "calibrated": 0,

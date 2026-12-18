@@ -489,6 +489,61 @@ def migrate_0011_durable_queue(conn) -> dict:
     return {"tables_created": ["research_queue"], "indexes_created": 1}
 
 
+def migrate_0012_audit_hardening(conn) -> dict:
+    """RM-06/RM-07 (аудит 2026-12): атомарная идемпотентность и CHECK статуса доказательств.
+
+    * ops_idempotency.status — резервация ключа до исполнения обработчика:
+      параллельные повторы с одним Idempotency-Key больше не создают дубли;
+    * evidence_items.status — CHECK по нормативному перечислению (IS-14).
+      SQLite не умеет ADD CONSTRAINT: таблица пересоздаётся с переносом данных,
+      индексов и сохранением внешних ключей (штатная процедура SQLite).
+      Недопустимые статусы существующих записей не теряются: приводятся к UNVERIFIED.
+    """
+    out: dict = {"columns_added": [], "tables_rebuilt": []}
+    if "status" not in _cols(conn, "ops_idempotency"):
+        conn.execute("ALTER TABLE ops_idempotency ADD COLUMN status TEXT NOT NULL DEFAULT 'done'")
+        out["columns_added"].append("ops_idempotency.status")
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='evidence_items'").fetchone()
+    sql = row[0] if row else ""
+    if sql and "CHECK (status IN" not in sql:
+        m = re.search(r"(status\s+TEXT NOT NULL DEFAULT 'UNVERIFIED')", sql)
+        if m:
+            newsql = sql.replace("CREATE TABLE IF NOT EXISTS evidence_items",
+                                 "CREATE TABLE evidence_items_new", 1)
+            newsql = newsql.replace("CREATE TABLE evidence_items",
+                                    "CREATE TABLE evidence_items_new", 1)
+            newsql = newsql.replace(
+                m.group(1),
+                m.group(1) + " CHECK (status IN ('SUPPORTED','PARTIAL','CONTRADICTED','UNVERIFIED','SUPERSEDED'))",
+                1)
+            cols = [r[1] for r in conn.execute("PRAGMA table_info(evidence_items)")]
+            collist = ", ".join(cols)
+            idx_sql = [r[0] for r in conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name='evidence_items' AND sql IS NOT NULL")]
+            conn.execute("PRAGMA foreign_keys=OFF")
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute("UPDATE evidence_items SET status='UNVERIFIED' "
+                             "WHERE status NOT IN ('SUPPORTED','PARTIAL','CONTRADICTED','UNVERIFIED','SUPERSEDED')")
+                conn.execute(newsql)
+                conn.execute(f"INSERT INTO evidence_items_new ({collist}) SELECT {collist} FROM evidence_items")
+                conn.execute("DROP TABLE evidence_items")
+                conn.execute("ALTER TABLE evidence_items_new RENAME TO evidence_items")
+                for isql in idx_sql:
+                    conn.execute(isql)
+                bad = conn.execute("PRAGMA foreign_key_check").fetchall()
+                if bad:
+                    raise RuntimeError(f"foreign_key_check после пересоздания evidence_items: {bad[:3]}")
+                conn.execute("COMMIT")
+                out["tables_rebuilt"].append("evidence_items")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+            finally:
+                conn.execute("PRAGMA foreign_keys=ON")
+    return out
+
+
 MIGRATIONS = [("0002_tz_v11", migrate_0002), ("0003_observability", migrate_0003_observability),
               ("0004_ops", migrate_0004_ops), ("0005_boot_log", migrate_0005_boot_log),
               ("0006_journal", migrate_0006_journal),
@@ -496,7 +551,8 @@ MIGRATIONS = [("0002_tz_v11", migrate_0002), ("0003_observability", migrate_0003
               ("0008_idempotency", migrate_0008_idempotency),
               ("0009_integrity_scale", migrate_0009_integrity_scale),
               ("0010_source_accounting", migrate_0010_source_accounting),
-              ("0011_durable_queue", migrate_0011_durable_queue)]
+              ("0011_durable_queue", migrate_0011_durable_queue),
+              ("0012_audit_hardening", migrate_0012_audit_hardening)]
 
 
 def apply_all(conn) -> list[dict]:

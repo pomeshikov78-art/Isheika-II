@@ -121,6 +121,14 @@ def progress(job_id: str, processed: int, total: int, message: str = "") -> None
 
 
 def cancel(research_id: str) -> None:
+    # RM-17 (IS-26): допустимость перехода проверяется ДО мутаций очереди и
+    # флага отмены — отмена завершённого исследования давала 409, но очередь
+    # и флаг уже были изменены.
+    r = db.one("SELECT status FROM core_researches WHERE id=?", (research_id,))
+    if not r:
+        raise CoreError("E_NOT_FOUND", "Исследование не найдено", research_id=research_id)
+    if r["status"] != "cancelled":
+        assert_transition("research", r["status"], "cancelled")
     with _LOCK:
         _QUEUE[:] = [item for item in _QUEUE if item[0] != research_id]
         db.execute("DELETE FROM research_queue WHERE research_id=?", (research_id,))

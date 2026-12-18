@@ -341,29 +341,30 @@ def build_html(data: dict) -> str:
 
 # ------------------------------------------------------------------ CSV / JSON
 def build_csv(data: dict, kind: str = "documents") -> str:
+    from ..csvsafe import write_row
     buf = io.StringIO()
     w = csv.writer(buf)
     if kind == "evidence":
-        w.writerow(["claim_id", "document_id", "url", "locator", "quote_ru", "quote_original", "quote_mode",
-                    "evidence_class", "status", "quality", "published_at", "accessed_at"])
+        write_row(w, ["claim_id", "document_id", "url", "locator", "quote_ru", "quote_original", "quote_mode",
+                      "evidence_class", "status", "quality", "published_at", "accessed_at"])
         for e in _evidence_full(data):
-            w.writerow([e["claim_id"], e["document_id"], e["url"], e["locator"],
-                        e.get("quote_ru") or e["quote"], e["quote"], e.get("quote_mode") or "",
-                        e["evidence_class"], e["status"], e["quality"], e["published_at"], e["accessed_at"]])
+            write_row(w, [e["claim_id"], e["document_id"], e["url"], e["locator"],
+                          e.get("quote_ru") or e["quote"], e["quote"], e.get("quote_mode") or "",
+                          e["evidence_class"], e["status"], e["quality"], e["published_at"], e["accessed_at"]])
     elif kind == "claims":
-        w.writerow(["claim_id", "type", "status", "confidence", "text", "produced_by"])
+        write_row(w, ["claim_id", "type", "status", "confidence", "text", "produced_by"])
         for c in data["claims"]:
-            w.writerow([c["id"], c["claim_type"], c["status"], c["confidence"], c["claim_text"], c["produced_by"]])
+            write_row(w, [c["id"], c["claim_type"], c["status"], c["confidence"], c["claim_text"], c["produced_by"]])
     else:
-        w.writerow(["document_id", "title_ru", "abstract_ru", "translation_mode", "translation_coverage",
-                    "title_original", "url", "type", "source", "country", "language",
-                    "published_at", "relevance", "class", "evidence_class", "marker", "doi"])
+        write_row(w, ["document_id", "title_ru", "abstract_ru", "translation_mode", "translation_coverage",
+                      "title_original", "url", "type", "source", "country", "language",
+                      "published_at", "relevance", "class", "evidence_class", "marker", "doi"])
         for d in data["documents"]:
-            w.writerow([d["id"], d.get("title_ru") or d["title"], d.get("abstract_ru") or "",
-                        d.get("translation_mode") or "", d.get("translation_coverage"),
-                        d["title"], d["url"], d["doc_type"], d["source_code"], d["country_code"],
-                        d["language"], d["published_at"], d.get("score"), d.get("rclass"),
-                        d["evidence_class"], d["marker"], d["doi"]])
+            write_row(w, [d["id"], d.get("title_ru") or d["title"], d.get("abstract_ru") or "",
+                          d.get("translation_mode") or "", d.get("translation_coverage"),
+                          d["title"], d["url"], d["doc_type"], d["source_code"], d["country_code"],
+                          d["language"], d["published_at"], d.get("score"), d.get("rclass"),
+                          d["evidence_class"], d["marker"], d["doi"]])
     return buf.getvalue()
 
 
@@ -570,7 +571,7 @@ def generate(research_id: str, formats: list[str] | None = None) -> dict:
         files["pdf"] = build_pdf(data, os.path.join(outdir, f"report-{rid}.pdf"))
     w = warnings(data)
     db.update("reporting_reports", "id", rid, {"status": "validating"})
-    ok = all(os.path.exists(p) and os.path.getsize(p) > 0 for p in files.values())
+    ok = bool(files) and all(os.path.exists(p) and os.path.getsize(p) > 0 for p in files.values())
     db.update("reporting_reports", "id", rid,
               {"status": "ready" if ok else "failed", "files": files, "warnings": w,
                "snapshot_hash": (data["trl"] or {}).get("input_hash"), "finished_at": iso_now()})
