@@ -124,6 +124,7 @@ def _pre_v2_copy() -> None:
         rows = db.query("SELECT ref, kind, owner, ciphertext, hint, created_at, updated_at FROM core_secrets")
         with open(copy, "w", encoding="utf-8") as f:
             json.dump(rows, f, ensure_ascii=False)
+        os.chmod(copy, 0o600)   # реестр шифртекстов — тоже чувствительные данные
     except Exception as exc:
         _journal_warn("secret.pre_v2_copy_failed", f"Pre-migration копия не создана: {exc}")
 

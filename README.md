@@ -109,13 +109,13 @@ reverse-proxy (`ProxyHeaderProvider`, RM-10), пароли хранятся ка
 ## 2. Проверки и инструменты
 
 ```bash
-python3 -m unittest discover -s tests -t .        # 409 автотестов ядра (офлайн, изолированная БД)
-python3 tools/api_check.py                        # 116–124 проверки API + RBAC (зависит от роли и данных)
+python3 -m unittest discover -s tests -t .        # 414 автотестов ядра (офлайн, изолированная БД)
+python3 tools/api_check.py                        # 117–125 проверок API + RBAC (зависит от роли и данных)
 python3 tools/api_check.py --login observer       # те же проверки с правами наблюдателя
 python3 tools/api_check.py --run                  # сквозной цикл: создание → 12 этапов → отчёт
 python3 tools/verify_connectors.py --json var/connector-health.json
 python3 tools/smoke.py --live --limit 8 --wait 200
-node tools/ui_check.mjs                           # 114 проверок интерфейса (нужен jsdom)
+node tools/ui_check.mjs                           # 117 проверок интерфейса (нужен jsdom)
 python3 tools/build_exe.py --verify-launch --verify-wine --verify-tests   # сборка .exe + проверки
 python3 tools/build_exe.py --verify-linux         # проверка образа без wine (системный Python)
 node tools/pdf_check.mjs var/files/<rid>/report-<id>.pdf   # нужен pdfjs-dist
@@ -126,10 +126,10 @@ python3 tools/load_check.py --requests 200 --concurrency 16 --sse 8   # дымо
 `npm install jsdom pdfjs-dist` (см. `requirements-optional.txt`).
 
 Последние прогоны (ред. 1.7.0, аудит + дорожная карта RM-01…RM-25): автотесты
-**409** (OK, 2 пропущены без необязательных зависимостей: адаптер FastAPI и AES-GCM-бэкенд
-PROD), API **116–124** проверки для каждой из 6 ролей — суммарно **730/730**
+**414** (OK, 2 пропущены без необязательных зависимостей: адаптер FastAPI и AES-GCM-бэкенд
+PROD), API **117–125** проверок для каждой из 6 ролей — суммарно **736/736**
 (число проверок зависит от роли и наполнения данных; замер после сквозного цикла),
-сквозной цикл `--run --wait 280` — **132/132**, интерфейс **114/114**,
+сквозной цикл `--run --wait 280` — **137/137** (число проверок зависит от наполнения данных), интерфейс **117/117**,
 ресурсы интерфейса **10/10**, маршрутов **103**, миграции **0001…0014**,
 OpenAPI — **95 paths**; живые коннекторы — **12 активных из 24** (замер в среде аудита;
 число зависит от доступности сети). `npm audit --audit-level=high` — **0 уязвимостей**.
@@ -760,17 +760,18 @@ B поставлено в очередь (позиция 1) → **процесс
 | Рефакторинг (RM-08…RM-10) | единый конвейер `dispatch_api` для двух транспортов; демо-БД вынесена из `var/`, посев воспроизводим (`tools/seed_demo.py`); аутентификация в `api/auth.py` (PBKDF2, сессии в БД, троттлинг) | `tests/test_dispatch_contract.py`, `tests/test_audit_stage4.py` (17) |
 | Автоматизация (RM-23, RM-24) | CI GitHub Actions (тесты, api_check 6 ролей + `--run`, ui_check, pdf_check, npm audit); pdfjs-dist 5.5.207 (Node 20 совместим) | мутационная проверка: 3 из 3 внесённых дефектов ловятся наборами |
 | Оптимизация (RM-25, RM-19, RM-20) | списочные запросы по замерам на 10 000 документов (медиана ≤ 200 мс, идентичность выдачи подтверждена пословно); квота rps; TTL-чистка бюджетов и лимит SSE-подписок | `tests/test_audit_stage6.py` (6), замеры до/после |
-| Безопасность контура (RM-21, RM-22) | CSP/nosniff/frame-ancestors/Referrer-Policy во всех ответах; одноразовые токены скачивания (TTL 60 с) вместо сессионного токена в URL; видимые отказы расшифровки, PBKDF2 для env-ключа, AES-GCM-формат PROD с pre-migration копией | `tests/test_audit_stage7.py` (15), живой зонд 9/9 |
+| Безопасность контура (RM-21, RM-22) | CSP/nosniff/frame-ancestors/Referrer-Policy во всех ответах; одноразовые токены скачивания (TTL 60 с); SSE fetch-стримингом с заголовком Authorization — сессионный токен не появляется в URL; видимые отказы расшифровки, PBKDF2 для env-ключа, AES-GCM-формат PROD с pre-migration копией | `tests/test_audit_stage7.py` (15) + `tests/test_audit_stage8.py` (5), живой зонд 9/9 |
+| Развитие после карты (этапы 8–10) | SSE без токена в URL; мутационная проверка новых защит 4/4; дымовая нагрузочная проверка `tools/load_check.py` (200/200 и 400/400 без 5xx) | `ROADMAP_PROGRESS.md` §этапы 8–10 |
 | Документация (RM-16) | числа README/ACCEPTANCE сверены со свежими прогонами; `tools/report_numbers.py` | прогон на чистом клоне |
 
 ### Проверки редакции 1.7.0
 
 | Набор | Результат |
 |---|---|
-| Полный набор unittest | **409** (OK, 2 skipped без FastAPI/cryptography) |
-| API по 6 ролям | **730/730** (admin 124, lead 124, analyst 122, expert 122, observer 116, auditor 122) |
-| Сквозной цикл `--run --wait 280` | **132/132** |
-| Интерфейс `tools/ui_check.mjs` | **114/114** |
+| Полный набор unittest | **414** (OK, 2 skipped без FastAPI/cryptography) |
+| API по 6 ролям | **736/736** (admin 125, lead 125, analyst 123, expert 123, observer 117, auditor 123) |
+| Сквозной цикл `--run --wait 280` | **137/137** (число проверок зависит от наполнения данных) |
+| Интерфейс `tools/ui_check.mjs` | **117/117** |
 | Ресурсы интерфейса | **10/10** |
 | `npm audit --audit-level=high` | **0** |
 
