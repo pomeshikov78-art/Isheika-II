@@ -62,6 +62,10 @@ jobs:
         run: |
           set -o pipefail
           python3 tools/api_check.py --run --wait 280 2>&1 | tee apicheck-run.log
+      - name: Дымовая нагрузка (load_check)
+        run: |
+          set -o pipefail
+          python3 tools/load_check.py --requests 100 --concurrency 8 --sse 4 2>&1 | tee loadcheck.log
       - name: npm ci (pdfjs-dist для pdf_check)
         run: npm ci
       - name: pdf_check на свежем PDF-отчёте
@@ -77,6 +81,7 @@ jobs:
             server.log
             apicheck-*.log
             pdfcheck.log
+            loadcheck.log
 
   ui-check:
     name: ui_check (jsdom)

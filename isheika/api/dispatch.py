@@ -183,6 +183,11 @@ def prepare_sse(req):
 def sse_chunk_allowed(chunk, research_id):
     if not research_id:
         return True
+    # Этап 12: транспортные комментарии (": connected", ": keep-alive") проходят
+    # всегда. Иначе idle-поток с фильтром ничего не пишет, обрыв соединения
+    # не обнаруживается и слот подписки (лимит 32) утекает навсегда.
+    if chunk.startswith(":"):
+        return True
     return '"research_id": "' + research_id in chunk or '"research_id": null' in chunk
 
 
