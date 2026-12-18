@@ -60,7 +60,14 @@ def main() -> int:
     # Эксплуатационные операции выполняются ДО запуска сервера и завершают работу:
     # восстановление требует, чтобы с БД не работали другие потоки (ROADMAP P6).
     if args.backup or args.list_backups or args.verify_backup or args.restore:
-        return _ops(args)
+        # RM-18 (IS-20): отказ эксплуатационной операции — внятное сообщение
+        # и код возврата, а не сырой traceback.
+        from isheika.contracts import CoreError
+        try:
+            return _ops(args)
+        except CoreError as exc:
+            print(f"Отказ: {exc}", file=sys.stderr)
+            return 3
 
     from isheika.api.server import main as serve
     return serve(open_browser=args.open_browser, port_auto=args.port_auto)
@@ -72,6 +79,13 @@ def _ops(args) -> int:
 
     from isheika import backup as BK, slo
     from isheika.storage import db
+    # RM-02 (IS-02): восстановление поверх работающего сервера повреждало живую
+    # БД (CLI не брал замок каталога данных). Замок берётся ДО любых записей;
+    # при занятом каталоге — отказ E_STATE, файлы не изменяются.
+    if args.restore and args.yes:
+        from isheika.config import DATA_DIR
+        from isheika.storage import instance
+        instance.acquire(DATA_DIR)
     db.init_db()
     if args.backup:
         row = BK.create(actor="cli", kind="cli", dest_dir=args.backup_dir)

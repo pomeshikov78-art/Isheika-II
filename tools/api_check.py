@@ -110,15 +110,16 @@ def main() -> int:
         print("Не удалось войти — дальнейшие проверки бессмысленны")
         return 1
     check("auth/me", "GET", "/api/v1/auth/me")
-    cfg = check("settings", "GET", "/api/v1/settings", right="settings.read")
-    # ИД-52: политика автопродолжения прерванных видна и по умолчанию выключена
-    _pub = (cfg or {}).get("settings", cfg or {})
-    _pol = _pub.get("auto_resume_interrupted")
-    results.append((_pol is False, "автопродолжение прерванных выключено по умолчанию", 200,
-                    f"auto_resume_interrupted={_pol}"))
+    check("settings", "GET", "/api/v1/settings", right="settings.read")
 
     # --- система и реестры
     sysd = check("system", "GET", "/api/v1/system")
+    # ИД-52: политика автопродолжения прерванных видна и по умолчанию выключена.
+    # RM-14 (IS-17): источник — публичный /system (доступен всем ролям);
+    # /settings требует settings.read — expert/observer получали 403 и ложный FAIL.
+    _pol = ((sysd or {}).get("settings") or {}).get("auto_resume_interrupted") if isinstance(sysd, dict) else None
+    results.append((_pol is False, "автопродолжение прерванных выключено по умолчанию", 200,
+                    f"auto_resume_interrupted={_pol}"))
     check("methodology", "GET", "/api/v1/methodology")
     check("system/dashboard", "GET", "/api/v1/system/dashboard", right="research.read")
     check("countries", "GET", "/api/v1/countries")
@@ -168,9 +169,11 @@ def main() -> int:
         check("diagnostics/examples", "GET", "/api/v1/diagnostics/examples?code=DIA-02&limit=5",
               right="logs.read")
         check("diagnostics/examples неизвестное правило → 422", "GET",
-              "/api/v1/diagnostics/examples?code=DIA-999", expect=422)
+              "/api/v1/diagnostics/examples?code=DIA-999",
+              expect=422 if need("logs.read") == 200 else 403)
         check("diagnostics/examples?limit=abc → 422", "GET",
-              "/api/v1/diagnostics/examples?code=DIA-02&limit=abc", expect=422)
+              "/api/v1/diagnostics/examples?code=DIA-02&limit=abc",
+              expect=422 if need("logs.read") == 200 else 403)
         check("events", "GET", f"/api/v1/events?research_id={rid}&limit=20")
         reps = c.call("GET", f"/api/v1/reports?research_id={rid}")[2]
         if isinstance(reps, dict) and reps.get("items"):

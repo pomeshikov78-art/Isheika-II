@@ -51,6 +51,15 @@ def login(login_name: str, password: str) -> dict:
     u = db.one("SELECT * FROM core_users WHERE login=? AND is_active=1", (login_name,))
     if not u:
         raise CoreError("E_AUTH", "Пользователь не найден")
+    # RM-01 (IS-01): демо-учётные записи (пароль «dev:<логин>») действуют только
+    # в профиле DEV. В PILOT/PROD вход выполняется через корпоративную
+    # аутентификацию (RM-10); демо-вход там запрещён политикой.
+    if SETTINGS.profile != "DEV":
+        demo_hash = hashlib.sha256(("dev:" + u["login"]).encode()).hexdigest()
+        if u["password_hash"] == demo_hash:
+            raise CoreError("E_POLICY",
+                            "Демо-вход доступен только в профиле DEV. В профилях PILOT/PROD "
+                            "используйте корпоративную аутентификацию (раздел развёртывания README).")
     expect = hashlib.sha256(password.encode()).hexdigest()
     if u["password_hash"] != expect:
         raise CoreError("E_AUTH", "Неверные учётные данные")
