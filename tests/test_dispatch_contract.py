@@ -273,6 +273,14 @@ class DispatchContractTests(BaseCase):
                       "X-Frame-Options", "Referrer-Policy"):
                 self.assertEqual(r.headers.get(h), h_hdrs.get(h), f"{name}: заголовок {h}")
             self.assertTrue(r.headers.get("X-Request-ID"), f"{name}: нет X-Request-ID")
+        # статика: Content-Type из явной карты static_ctype на обоих транспортах
+        # (этап 18, расхождение №4: mimetypes даёт text/javascript для .js)
+        h_status, h_raw, h_hdrs = self._http("GET", "/app.js", None, {"User-Agent": UA})
+        r = client.get("/app.js")
+        self.assertEqual(r.status_code, h_status, "static: статус")
+        self.assertEqual(r.content, h_raw, "static: тело")
+        self.assertEqual(r.headers.get("Content-Type"), h_hdrs.get("Content-Type"),
+                         "static: Content-Type .js")
         # сквозная идемпотентность: повтор через FastAPI вернул тот же объект,
         # что создал stdlib (ключ зарезервирован в общей БД, RM-06)
         s1, raw1, _ = self._http("POST", "/api/v1/researches",
