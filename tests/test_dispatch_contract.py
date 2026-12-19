@@ -231,3 +231,56 @@ class DispatchContractTests(BaseCase):
         resp, _ = self._core("GET", "/api/v1/countries", None, {"User-Agent": UA})
         self.assertEqual(r1.status_code, resp.status)
         self.assertEqual(_norm(r1.json()), _norm(resp.json_body))
+
+    def test_fastapi_transport_contract_batch(self):
+        """Этап 18: представительный пакет маршрутов через реальный FastAPI (TestClient)
+        против живого stdlib-транспорта: статус, тело, Content-Type, заголовки
+        безопасности, сквозная идемпотентность (один ключ на два транспорта)."""
+        if not self._fastapi_runtime_available():
+            self.skipTest("FastAPI/httpx не установлены: runtime-прогон адаптера — отдельная job CI")
+        from fastapi.testclient import TestClient
+        from isheika.api import adapters_fastapi as AF
+        from isheika.contracts import new_id
+        client = TestClient(AF.app)
+        auth = {"Authorization": "Bearer " + self.tok, "User-Agent": UA}
+        idem = "idem-batch-" + new_id("")[:12]
+        batch = [
+            ("countries", "GET", "/api/v1/countries", None, {"User-Agent": UA}),
+            ("researches", "GET", "/api/v1/researches?limit=5", None, auth),
+            ("research_item", "GET", f"/api/v1/researches/{self.rid}", None, auth),
+            ("research_404", "GET", "/api/v1/researches/res-missing-000", None, auth),
+            ("anon_401", "GET", "/api/v1/researches", None, {"User-Agent": UA}),
+            ("metrics_anon_401", "GET", "/metrics", None, {"User-Agent": UA}),
+            ("unknown_404", "GET", "/api/v1/definitely-missing", None, auth),
+            ("create_idem", "POST", "/api/v1/researches",
+             {"query": "контрактный пакет", "countries": ["RU"]},
+             {**auth, "Idempotency-Key": idem}),
+            ("create_idem_replay", "POST", "/api/v1/researches",
+             {"query": "контрактный пакет", "countries": ["RU"]},
+             {**auth, "Idempotency-Key": idem}),
+            ("create_invalid", "POST", "/api/v1/researches", {}, auth),
+        ]
+        for name, method, path, body, headers in batch:
+            h_status, h_raw, h_hdrs = self._http(method, path, body, headers)
+            r = client.request(method, path, json=body, headers=headers)
+            self.assertEqual(r.status_code, h_status, f"{name}: статус {r.status_code} != {h_status}")
+            if h_raw:
+                self.assertEqual(_norm(r.json()), _norm(json.loads(h_raw)),
+                                 f"{name}: тело различается")
+            self.assertEqual(r.headers.get("Content-Type"), h_hdrs.get("Content-Type"),
+                             f"{name}: Content-Type")
+            for h in ("Content-Security-Policy", "X-Content-Type-Options",
+                      "X-Frame-Options", "Referrer-Policy"):
+                self.assertEqual(r.headers.get(h), h_hdrs.get(h), f"{name}: заголовок {h}")
+            self.assertTrue(r.headers.get("X-Request-ID"), f"{name}: нет X-Request-ID")
+        # сквозная идемпотентность: повтор через FastAPI вернул тот же объект,
+        # что создал stdlib (ключ зарезервирован в общей БД, RM-06)
+        s1, raw1, _ = self._http("POST", "/api/v1/researches",
+                                 {"query": "контрактный пакет", "countries": ["RU"]},
+                                 {**auth, "Idempotency-Key": idem})
+        r1 = client.request("POST", "/api/v1/researches",
+                            json={"query": "контрактный пакет", "countries": ["RU"]},
+                            headers={**auth, "Idempotency-Key": idem})
+        self.assertEqual(r1.status_code, s1)
+        self.assertEqual(_norm(r1.json()), _norm(json.loads(raw1)),
+                         "идемпотентный повтор через два транспорта должен совпадать")

@@ -118,6 +118,56 @@ jobs:
             uicheck.log
             server.log
 
+  optional-deps:
+    name: optional-deps (AES-GCM + FastAPI/uvicorn, этап 17–18)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Необязательные зависимости (requirements-optional.txt)
+        run: python3 -m pip install cryptography fastapi "uvicorn[standard]" httpx
+      - name: Полный набор тестов без skip (AES-GCM + TestClient-контракт)
+        run: |
+          set -o pipefail
+          python3 -m unittest discover -s tests -t . 2>&1 | tee unittest-opt.log
+          if grep -q "skipped=" unittest-opt.log; then
+            echo "Ожидался прогон без skip при установленных зависимостях"; exit 1
+          fi
+      - name: Живой зонд миграции секретов v1→v2 (RM-22)
+        run: python3 tools/probe_secrets_v2.py --json probe-secrets-v2.json
+      - name: uvicorn в изолированном каталоге
+        run: |
+          mkdir -p "$RUNNER_TEMP/isheika-uvicorn"
+          ISHEIKA_DATA="$RUNNER_TEMP/isheika-uvicorn" nohup python3 -m uvicorn isheika.api.adapters_fastapi:app --host 127.0.0.1 --port 8001 > uvicorn.log 2>&1 &
+          for i in $(seq 1 90); do
+            if python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/api/v1/system', timeout=2)" 2>/dev/null; then
+              echo "uvicorn готов"; break
+            fi
+            sleep 1
+          done
+          python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/api/v1/system', timeout=5)"
+      - name: api_check против uvicorn (сквозной цикл + admin)
+        run: |
+          set -o pipefail
+          python3 tools/api_check.py --base http://127.0.0.1:8001 --run --wait 280 2>&1 | tee apicheck-uvicorn-run.log
+          python3 tools/api_check.py --base http://127.0.0.1:8001 --login admin 2>&1 | tee apicheck-uvicorn-admin.log
+      - name: Дымовая нагрузка против uvicorn
+        run: |
+          set -o pipefail
+          python3 tools/load_check.py --base http://127.0.0.1:8001 --requests 100 --concurrency 8 --sse 4 2>&1 | tee loadcheck-uvicorn.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: optional-deps-logs
+          path: |
+            unittest-opt.log
+            probe-secrets-v2.json
+            uvicorn.log
+            apicheck-uvicorn-*.log
+            loadcheck-uvicorn.log
+
   npm-audit:
     name: npm audit (порог 0 high)
     runs-on: ubuntu-latest

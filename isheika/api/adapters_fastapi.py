@@ -35,7 +35,7 @@ from ..workflow import events, pipeline  # noqa: F401
 from .. import telemetry
 from . import dispatch as D
 from . import service as S
-from .server import ROUTES
+from .server import ROUTES, static_ctype
 from .. import __version__
 
 db.init_db()
@@ -100,7 +100,11 @@ def _render(resp: D.Response):
     if resp.payload is not None:
         return Response(content=resp.payload, status_code=resp.status,
                         media_type=resp.ctype, headers=resp.headers)
-    return JSONResponse(resp.json_body, status_code=resp.status, headers=resp.headers)
+    # Этап 18: Content-Type берётся из конвейера (включая charset=utf-8) —
+    # JSONResponse по умолчанию отдаёт «application/json» без charset,
+    # что ломало пословное совпадение заголовков со stdlib-транспортом.
+    return JSONResponse(resp.json_body, status_code=resp.status, headers=resp.headers,
+                        media_type=resp.ctype)
 
 
 def _make_handler(fn, pattern):
@@ -118,9 +122,12 @@ def _make_handler(fn, pattern):
 
 
 def _fastapi_path(pattern: str) -> str:
-    """regexp-маршрут stdlib → синтаксис FastAPI; группы получают имена argN.
-    Совпадение и группы проверяет конвейер тем же исходным шаблоном."""
-    path = pattern.pattern.strip("^$")
+    """regexp-маршрут stdlib (строка шаблона) → синтаксис FastAPI; группы
+    получают имена argN. Совпадение и группы проверяет конвейер тем же
+    исходным шаблоном. Принимает именно строку: вызывающий цикл передаёт
+    `_pattern.pattern` скомпилированного шаблона (этап 18: двойное
+    разыменование `.pattern` ломало импорт адаптера)."""
+    path = pattern.strip("^$")
     n = 0
 
     def sub(_m):
@@ -193,5 +200,39 @@ async def sse(request: Request):
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+# Этап 18: catch-all для /api/* — неизвестные маршруты и несовпавшие методы
+# должны отдавать канонические ошибки конвейера (E_NOT_FOUND/E_METHOD), а не
+# дефолтные {'detail': 'Not Found'} FastAPI. Регистрируется ПОСЛЕДНИМ: Starlette
+# пропускает partial-match (405) маршрутов выше и использует полное совпадение.
+@app.api_route("/api/{rest:path}",
+               methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])
+async def api_fallback(request: Request):
+    body, err = await _read_body(request)
+    if err is not None:
+        request.state.err_code = "E_VALIDATION"
+        return _render(err)
+    req = _build_req(request, body)
+    resp = D.dispatch_api(req, ROUTES)
+    request.state.session = req.session
+    if resp is None:  # не-API путь под /api/ — канонический 404 конвейера
+        resp = D.error_response(CoreError("E_NOT_FOUND", f"Маршрут не найден: {req.method} {req.path}"),
+                                req.request_id, method=req.method, path=req.path)
+    request.state.err_code = resp.error_code
+    return _render(resp)
+
+
+class _UIStatic(StaticFiles):
+    """Этап 18: Content-Type статики — из явной карты server.static_ctype.
+    mimetypes на Windows читает реестр и может вернуть text/plain для .js
+    (защита stdlib-транспорта); на Linux .js → text/javascript вместо
+    application/javascript. Оба транспорта должны отдавать один тип."""
+
+    async def get_response(self, path, scope):
+        resp = await super().get_response(path, scope)
+        if isinstance(resp, FileResponse):
+            resp.headers["content-type"] = static_ctype(str(resp.path))
+        return resp
+
+
 if os.path.isdir(WEB_DIR):
-    app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="ui")
+    app.mount("/", _UIStatic(directory=WEB_DIR, html=True), name="ui")
